@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect x=%221%22 y=%228%22 width=%2230%22 height=%2216%22 rx=%228%22 fill=%22%23141B3D%22 stroke=%22%232E3A6E%22/%3E%3Ccircle cx=%2210.5%22 cy=%2216%22 r=%224.5%22 fill=%22%233FE08B%22/%3E%3Ccircle cx=%2221.5%22 cy=%2216%22 r=%224.5%22 fill=%22%233FE08B%22/%3E%3C/svg%3E">
+<meta name="prowl-token" content="">
+<title>MergeMind AI</title>
+<style>
+:root {
+  --panel: #0E1522;      /* signal box at night: matches the walkthrough */
+  --panel-2: #162133;    /* raised blocks */
+  --panel-3: #1E2C44;
+  --rule: #2C3D5A;
+  --track: #EADFC2;      /* ivory track */
+  --track-dim: #33445F;
+  --text: #EAF0F8;
+  --muted: #AEBBCE;
+  --green: #5BD48E;      /* proceed: done, allowed */
+  --amber: #F7B843;      /* caution: working, needs you */
+  --red: #FF6B5E;        /* stop: blocked, stopped */
+  --lamp-off: #33445F;
+  --ui: "Bahnschrift", "DIN Alternate", "DIN Next", "Barlow", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
+  --ui-narrow: "Bahnschrift SemiCondensed", "Bahnschrift", "DIN Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --code: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--panel); }
+body { margin: 0; background: var(--panel); color: var(--text); font: 400 15px/1.5 var(--ui); }
+h1, h2, h3, h4 { font-weight: 600; margin: 0; line-height: 1.2; }
+button, input, textarea, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+code, pre { font-family: var(--code); font-size: 13px; }
+[hidden] { display: none !important; }
+
+/* top bar */
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 14px 24px; border-bottom: 1px solid var(--rule); }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand h1 { font-size: 26px; font-weight: 600; letter-spacing: .01em; }
+.duty { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); }
+.duty code { color: var(--text); }
+.tonight { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0 0 0 auto; }
+.tonight div { display: flex; flex-direction: column-reverse; }
+.tonight dt { font-size: 13px; color: var(--muted); }
+.tonight dd { margin: 0; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.walk { color: var(--track); }
+.kill { background: var(--red); color: #2B0906; border: 0; border-radius: 6px; padding: 10px 18px; font-weight: 700; cursor: pointer; }
+.kill:hover { filter: brightness(1.08); }
+.kill:disabled { background: var(--panel-3); color: var(--muted); cursor: default; }
+.banner { margin: 0; padding: 12px 24px; background: #2A1418; border-bottom: 1px solid var(--red); display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.resume { background: var(--green); color: #142218; border: 0; border-radius: 6px; padding: 7px 14px; font-weight: 700; cursor: pointer; }
+.resume:hover { filter: brightness(1.08); }
+.resume:disabled { background: var(--panel-3); color: var(--muted); cursor: default; }
+
+/* lamps */
+.lamp { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--lamp-off); flex: none; }
+.lamp.ok { background: var(--green); box-shadow: 0 0 8px #5BD48E8C; }
+.lamp.live { background: var(--amber); box-shadow: 0 0 10px #F7B84399; animation: pulse 1.2s ease-in-out infinite; }
+.lamp.warn { background: var(--amber); }
+.lamp.stop { background: var(--red); box-shadow: 0 0 8px #FF6B5E99; }
+@keyframes pulse { 50% { opacity: .45; } }
+
+/* the line: the one bold element */
+.line { padding: 18px 24px 8px; border-bottom: 1px solid var(--rule); }
+.line-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.line-head h2 { font-size: 19px; }
+.line-head p { margin: 0; color: var(--muted); }
+.line-scroll { overflow-x: auto; margin-top: 6px; }
+#line { display: block; width: 100%; min-width: 880px; height: auto; }
+.trk { fill: none; stroke: var(--track-dim); stroke-width: 6; stroke-linejoin: round; transition: stroke .4s; }
+.trk.lit { stroke: var(--track); }
+.trk.back { stroke-width: 3; stroke-dasharray: 3 9; stroke-linecap: round; }
+.trk-note { fill: var(--muted); font: 13px var(--ui-narrow); }
+.st { cursor: pointer; }
+.st rect { fill: var(--panel-2); stroke: var(--rule); stroke-width: 1.5; transition: stroke .3s; }
+.st:hover rect, .st.picked rect { stroke: var(--track); }
+.st:focus-visible { outline: none; }
+.st:focus-visible rect { stroke: var(--amber); stroke-width: 2.5; }
+.st .name { fill: var(--text); font: 600 16px var(--ui-narrow); }
+.st .count { fill: var(--muted); font: 14px var(--ui-narrow); font-variant-numeric: tabular-nums; }
+.st circle { fill: var(--lamp-off); transition: fill .3s; }
+.st.ok circle { fill: var(--green); }
+.st.live circle { fill: var(--amber); animation: pulse 1.2s ease-in-out infinite; }
+.st.stop circle { fill: var(--red); }
+.st.live rect { stroke: var(--amber); }
+#train { transition: transform .7s cubic-bezier(.4,.1,.2,1); }
+#train circle { fill: var(--amber); stroke: var(--panel); stroke-width: 3; }
+.station-info { min-height: 48px; margin: 4px 0 8px; max-width: 78ch; }
+.station-info h3 { display: inline; font-size: 16px; margin-right: 8px; }
+.station-info p { display: inline; margin: 0; color: var(--muted); }
+.station-info strong { color: var(--text); font-weight: 600; }
+
+/* desk below the line */
+.desk { display: grid; grid-template-columns: minmax(280px, 360px) 1fr; min-height: 60vh; }
+.side { border-right: 1px solid var(--rule); padding: 18px 20px 28px; display: flex; flex-direction: column; gap: 26px; }
+.side h2 { font-size: 17px; margin-bottom: 8px; }
+.runs, .feed { list-style: none; margin: 0; padding: 0; }
+.runs li button { width: 100%; text-align: left; background: none; border: 0; border-left: 3px solid transparent; padding: 9px 10px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; cursor: pointer; border-radius: 0 4px 4px 0; }
+.runs li button:hover { background: var(--panel-2); }
+.runs li button[aria-current="true"] { background: var(--panel-2); border-left-color: var(--amber); }
+.runs .lamp { margin-top: 6px; }
+.runs .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runs .m { grid-column: 2; font-size: 13px; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap; }
+.queue { font-size: 14px; color: var(--muted); margin: 8px 0 0; }
+.show-all { background: none; border: 0; padding: 6px 10px; color: var(--track); text-decoration: underline; cursor: pointer; font-size: 14px; }
+.swipe { display: none; margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.feed li { display: grid; grid-template-columns: 62px 1fr; gap: 8px; font-size: 14px; padding: 4px 0; border-bottom: 1px solid #1F2C42; }
+.feed time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.empty { color: var(--muted); margin: 0; }
+.empty code { color: var(--text); }
+
+form.handover { display: grid; gap: 8px; }
+form.handover label { font-size: 14px; color: var(--muted); }
+form.handover input, form.handover textarea, form.handover select { width: 100%; background: var(--panel-2); border: 1px solid var(--rule); border-radius: 4px; padding: 8px 10px; }
+form.handover textarea { min-height: 96px; resize: vertical; }
+form.handover button { justify-self: start; background: var(--track); color: var(--panel); border: 0; border-radius: 6px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
+.hitl { border: 1px solid var(--rule); background: var(--panel-2); border-radius: 6px; padding: 12px 14px; margin-bottom: 18px; max-width: 78ch; }
+.hitl h3 { font-size: 15px; margin-bottom: 6px; }
+.hitl ul { margin: 6px 0 10px; padding-left: 20px; }
+.approve { background: var(--green); color: #142218; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 700; cursor: pointer; }
+.approve:hover { filter: brightness(1.08); }
+.approve:disabled { background: var(--panel-3); color: var(--muted); cursor: default; }
+.form-msg { margin: 0; font-size: 14px; min-height: 1.5em; }
+.form-msg.err { color: var(--red); }
+
+/* selected run */
+.run { padding: 18px 28px 40px; min-width: 0; }
+.run-head h2 { font-size: 22px; max-width: 60ch; }
+.run-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 8px 0 14px; color: var(--muted); font-size: 14px; }
+.run-meta .state { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-weight: 600; }
+.gauges { display: flex; gap: 28px; flex-wrap: wrap; margin-bottom: 16px; }
+.gauge { width: 220px; font-size: 13px; color: var(--muted); }
+.gauge .bar-o { height: 6px; background: var(--panel-3); border-radius: 3px; margin-top: 4px; overflow: hidden; }
+.gauge .bar-i { height: 100%; background: var(--track); transition: width .5s; }
+.gauge.hot .bar-i { background: var(--amber); }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--rule); margin-bottom: 14px; }
+.tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 14px; cursor: pointer; color: var(--muted); font-weight: 600; }
+.tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--amber); }
+.filter { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); margin-bottom: 10px; }
+
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps > li { display: grid; grid-template-columns: 44px 1fr; gap: 12px; padding: 12px 0; border-bottom: 1px solid #1F2C42; }
+.steps .n { font: 600 20px var(--ui-narrow); color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.steps .why { margin: 0 0 6px; color: var(--muted); max-width: 76ch; }
+.steps .why.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.steps .more { background: none; border: 0; color: var(--track); padding: 0; cursor: pointer; font-size: 13px; text-decoration: underline; }
+.act { display: flex; align-items: center; gap: 9px; font-weight: 600; margin: 4px 0; }
+.act .res { font-weight: 400; color: var(--muted); }
+.blocked { margin: 6px 0 0; padding: 8px 12px; border-left: 3px solid var(--red); background: #2A1A22; max-width: 76ch; }
+.blocked strong { color: var(--red); }
+.note { margin: 4px 0; color: var(--muted); }
+.note.good { color: var(--green); }
+.note.bad { color: var(--red); }
+details { margin: 6px 0; }
+details summary { cursor: pointer; color: var(--track); font-size: 14px; }
+pre { background: #090E17; border: 1px solid var(--rule); border-radius: 4px; padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin: 6px 0; max-width: 100%; }
+.diff .add { color: var(--green); } .diff .del { color: var(--red); } .diff .hunk { color: var(--amber); }
+
+.doc { max-width: 78ch; margin-bottom: 26px; }
+.doc > h3 { font-size: 15px; color: var(--muted); font-weight: 600; margin-bottom: 8px; }
+.doc .md h3, .doc .md h4, .doc .md h5 { margin: 14px 0 6px; font-size: 18px; }
+.doc .md p { margin: 0 0 10px; }
+.doc .md ul { margin: 0 0 10px; padding-left: 22px; }
+.doc .md code { background: var(--panel-3); padding: 1px 5px; border-radius: 3px; }
+.verify { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: 6px; margin-bottom: 18px; max-width: 78ch; }
+
+@media (max-width: 860px) {
+  .desk { grid-template-columns: 1fr; }
+  .side { border-right: 0; border-bottom: 1px solid var(--rule); }
+  .bar, .line, .run { padding-left: 16px; padding-right: 16px; }
+  .tonight { margin-left: 0; }
+  .swipe { display: block; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lamp.live, .st.live circle { animation: none; }
+  #train, .trk, .gauge .bar-i { transition: none; }
+}
+</style>
+<link rel="stylesheet" href="workspace.css">
+<script src="refresh.js"></script>
+<script src="review-overview.js"></script>
+</head>
+<body class="monitor">
+<a class="skip-link" href="#run">Skip to selected run</a>
+<header class="bar">
+  <div class="brand"><span class="eyes" aria-hidden="true"><i></i><i></i></span><h1>MergeMind AI</h1><span>Review desk</span></div>
+  <p class="duty" id="duty"><span class="lamp" id="duty-lamp"></span><span id="duty-text">Connecting to the watcher…</span></p>
+  <span class="mode" id="publish-mode"></span>
+  <a class="walk" href="/walkthrough">Walkthrough</a>
+  <button class="kill" id="stop" type="button">Stop everything</button>
+</header>
+<p class="action-error" id="action-error" role="alert" hidden></p>
+<p class="banner" id="banner" role="alert" hidden></p>
+
+<main class="desk">
+  <aside class="side">
+    <section aria-labelledby="log-title">
+      <h2 id="log-title">Runs</h2>
+      <div class="run-filters" role="group" aria-label="Show runs">
+        <button type="button" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-filter="attention" aria-pressed="false">Needs attention <span id="attention-count">0</span></button>
+      </div>
+      <label class="run-search">Find a run
+        <input type="search" id="run-search" placeholder="Title or repository" autocomplete="off">
+      </label>
+      <ol class="runs" id="runs"></ol>
+      <p class="queue" id="queue"></p>
+    </section>
+    <details class="side-tools">
+      <summary>Repository activity</summary>
+      <ol class="feed" id="feed"></ol>
+    </details>
+    <details class="side-tools" id="issue-control">
+      <summary>Hand over an issue</summary>
+      <form class="handover" id="handover">
+        <label for="i-repo">Repository</label>
+        <select id="i-repo" name="repo"></select>
+        <label for="i-title">Title</label>
+        <input id="i-title" name="title" required minlength="3" maxlength="200" placeholder="Checkout charges full price for 10 mugs">
+        <label for="i-body">What happened</label>
+        <textarea id="i-body" name="body" required minlength="10" maxlength="20000" placeholder="I ordered 10 mugs and paid $100. The site says 10 or more get 10% off."></textarea>
+        <button type="submit">Hand over issue</button>
+        <p class="form-msg" id="form-msg" aria-live="polite"></p>
+      </form>
+    </details>
+  </aside>
+
+  <section class="run" id="run" aria-labelledby="run-title">
+    <p class="empty" id="run-empty"><strong>Waiting for the first run</strong><span>Start the watcher with <code>python -m mergemind watch</code>, or <a href="/walkthrough">open the walkthrough</a>.</span></p>
+    <div id="run-body" hidden>
+      <div class="run-head"><h2 id="run-title" tabindex="-1"></h2></div>
+      <div class="run-meta" id="run-meta"></div>
+      <div class="gauges" id="gauges"></div>
+      <div id="review-overview"></div>
+      <section class="publish-card" id="publish-card" aria-labelledby="publish-title" hidden>
+        <div class="publish-heading"><h3 id="publish-title">GitHub publication</h3>
+          <a id="publish-target" target="_blank" rel="noopener" hidden>Open the pull request ↗</a></div>
+        <div id="publish-actions"></div>
+        <button type="button" class="approve" id="approve-publish" hidden>Approve &amp; publish</button>
+        <p class="form-msg" id="approve-msg" role="status" tabindex="-1"></p>
+      </section>
+      <div class="tabs" role="tablist" aria-label="Run views">
+        <button role="tab" id="tab-steps" aria-selected="true" aria-controls="panel" data-tab="steps">Activity</button>
+        <button role="tab" id="tab-result" aria-selected="false" aria-controls="panel" data-tab="result">Report</button>
+        <button role="tab" id="tab-raw" aria-selected="false" aria-controls="panel" data-tab="raw">Audit trail</button>
+      </div>
+      <div id="panel" role="tabpanel"></div>
+    </div>
+  </section>
+</main>
+<details class="line workflow-map">
+  <summary>Workflow map</summary>
+  <div class="line-head">
+    <p id="line-sub">Select a station to inspect the path of this run.</p>
+  </div>
+  <div class="line-scroll">
+    <svg id="line" viewBox="0 0 1240 262" role="group" aria-label="Workflow stations"></svg>
+  </div>
+  <p class="swipe">Swipe sideways to see the whole line.</p>
+  <div class="station-info" id="station-info" aria-live="polite"><p>Select a station to see what happens there.</p></div>
+</details>
+
+<script src="monitor.js"></script>
+</body>
+</html>

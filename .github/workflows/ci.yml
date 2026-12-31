@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --require-hashes -r requirements.lock
+      # syntax errors, undefined names, unused imports and variables, redefinitions
+      - run: ruff check --select E9,F63,F7,F82,F401,F811,F841 mergemind tests
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --require-hashes -r requirements.lock
+      # offline: guardrails, end-to-end runs with a scripted model, GitHub mode against a local remote,
+      # replay of the recorded demo, and (Linux) tests that run with no network
+      - run: python -m pytest -q
+      - name: Seeded model-tool guard checks
+        if: matrix.python == '3.12'
+        run: python -m mergemind fuzz --calls 10000
+      - name: Docker sandbox (no network, read-only code, non-root) with the real image
+        run: |
+          python -m mergemind sandbox
+          python -c "from mergemind.tools import docker_ready; assert docker_ready(), 'sandbox image missing'"
+          python -m pytest -q tests/test_sandbox.py -rs
+      - name: Keyless judge checks
+        run: python -m mergemind judge
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --require-hashes -r requirements.lock
+      - run: python -m pytest -q
+      - name: Keyless judge checks on Windows
+        run: python -m mergemind judge

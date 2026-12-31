@@ -1,0 +1,25 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+node_modules/
+.next/
+.ruff_cache/
+*.egg-info/
+/dist/
+/build/
+# generated at runtime (root only: tests/**/traces/*/outbox/ are committed receipts)
+/runs/
+/outbox/
+/sandbox/
+/inbox/
+.playwright-mcp/
+
+# per-trace append locks (never evidence)
+trace.lock
+
+# Workspace-local runtime and tools
+/.local/

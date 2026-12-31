@@ -1,0 +1,13 @@
+# Same bytes on every OS: the demo and scenario repos are built from these files, and traces are hashed line by line
+* text=auto eol=lf
+*.png binary
+*.mp4 binary
+*.zip binary
+*.pdf binary
+
+# Keep the original Phase 0 report bytes when restoring the source snapshot.
+docs/AVAILABLE_INTEGRATIONS.md -text
+docs/COMPETITIVE_ANALYSIS.md -text
+docs/IMPLEMENTATION_ROADMAP.md -text
+docs/PRODUCK_API_VALIDATION.md -text
+docs/REPOSITORY_AUDIT.md -text
