@@ -1,4 +1,10 @@
-"""End-to-end local verification of the CLOUD_LITE API server."""
+"""End-to-end local verification of the CLOUD_LITE API server.
+
+Upstash is required for persistent quotas. This test sets mock Upstash env
+vars so the server starts, then verifies endpoints that work without live
+storage (health, capabilities, auth) and confirms fail-closed behavior
+for investigation endpoints when Upstash is unreachable.
+"""
 from __future__ import annotations
 
 import json
@@ -12,10 +18,13 @@ import urllib.request
 # Set env var BEFORE importing cloud_security so key material matches the server
 os.environ["MERGEMIND_CLOUD_API_KEY"] = "test-api-key-12345"
 os.environ["MERGEMIND_PROFILE"] = "CLOUD_LITE"
+# Mock Upstash env vars so the server starts (Upstash is required).
+os.environ["MERGEMIND_UPSTASH_REST_URL"] = "https://mock.upstash.io"
+os.environ["MERGEMIND_UPSTASH_REST_TOKEN"] = "mock-token"
 
 from mergemind import cloud_security
 
-BASE = "http://127.0.0.1:18765"
+BASE = "http://127.0.0.1:18766"
 
 
 def req(method, path, headers=None, body=None):
@@ -37,10 +46,10 @@ def req(method, path, headers=None, body=None):
 def main():
     env = {**os.environ}
     env["MERGEMIND_ALLOWED_ORIGIN"] = "https://calm-mode-99b7.mohammadabdulrehman717.workers.dev"
-    env["MERGEMIND_STORAGE_DIR"] = ".local/cloud-state-e2e"
+    env["MERGEMIND_STORAGE_DIR"] = "/tmp/mergemind-cloud-state-e2e"
 
     proc = subprocess.Popen(
-        [sys.executable, "-m", "mergemind", "serve-cloud", "--host", "127.0.0.1", "--port", "18765"],
+        [sys.executable, "-m", "mergemind", "serve-cloud", "--host", "127.0.0.1", "--port", "18766"],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -95,69 +104,35 @@ def main():
     check("status 401", status == 401, f"got {status}")
     print()
 
-    # 4. Authorized investigation creation
-    print("4. Authorized investigation creation:")
+    # 4. Fail-closed: investigation creation rejected when Upstash unavailable
+    print("4. Fail-closed: investigation creation rejected (Upstash unavailable):")
     status, body = req("POST", "/investigations", headers=auth_headers, body={"repo_slug": "octocat/Hello-World"})
-    check("status 202", status == 202, f"got {status}")
-    check("status accepted", body.get("status") == "accepted", f"got {body.get('status')}")
-    inv_id = body.get("investigation_id")
-    check("has investigation_id", inv_id is not None, "missing")
-    print(f"   Investigation ID: {inv_id}")
+    check("status 503", status == 503, f"got {status}")
+    check("error type StorageUnavailable", body.get("type") == "StorageUnavailable", f"got {body.get('type')}")
     print()
 
-    # 5. Investigation status (wait for completion)
-    print("5. Investigation status (waiting for completion):")
-    for _ in range(10):  # Wait up to ~30 seconds
-        time.sleep(3)
-        status, body = req("GET", f"/investigations/{inv_id}", headers=auth_headers)
-        if body.get("status") in ("completed", "failed"):
-            break
-    check("status 200", status == 200, f"got {status}")
-    check("investigation completed", body.get("status") == "completed", f"got {body.get('status')}")
-    print()
-
-    # 6. Findings endpoint
-    print("6. Findings endpoint:")
-    status, body = req("GET", f"/investigations/{inv_id}/findings", headers=auth_headers)
-    check("status 200", status == 200, f"got {status}")
-    check("risk_score present", body.get("risk_score") is not None, "missing")
-    check("risk_level present", body.get("risk_level") is not None, "missing")
-    print(f"   Risk score: {body.get('risk_score')}, Level: {body.get('risk_level')}")
-    print(f"   Readiness: {body.get('readiness')}")
-    print(f"   Findings count: {len(body.get('findings', []))}")
-    print()
-
-    # 7. Evidence endpoint
-    print("7. Evidence endpoint:")
-    status, body = req("GET", f"/investigations/{inv_id}/evidence", headers=auth_headers)
-    check("status 200", status == 200, f"got {status}")
-    check("risk present", "risk" in body, "missing")
-    print(f"   External evidence status: {body.get('external_evidence', {}).get('status')}")
-    print()
-
-    # 8. Non-existent investigation
-    print("8. Non-existent investigation:")
+    # 5. Non-existent investigation (auth required, no storage access)
+    print("5. Non-existent investigation:")
     status, body = req("GET", "/investigations/nonexistent-id", headers=auth_headers)
     check("status 404", status == 404, f"got {status}")
     print()
 
-    # 9. Invalid investigation ID (traversal)
-    print("9. Invalid investigation ID:")
+    # 6. Invalid investigation ID (traversal blocked before storage)
+    print("6. Invalid investigation ID:")
     status, body = req("GET", "/investigations/../etc/passwd", headers=auth_headers)
     check("status 404", status == 404, f"got {status}")
     print()
 
-    # 10. Disallowed route
-    print("10. Disallowed route:")
+    # 7. Disallowed route
+    print("7. Disallowed route:")
     status, body = req("GET", "/api/dashboard", headers=auth_headers)
     check("status 404", status == 404, f"got {status}")
     print()
 
-    # 11. Wrong origin (CORS)
-    print("11. Wrong origin (CORS):")
+    # 8. Wrong origin (CORS)
+    print("8. Wrong origin (CORS):")
     status, body = req("GET", "/health", headers={"Origin": "https://evil.example.com"})
-    check("CORS header absent or empty", "access-control-allow-origin" not in str(body).lower() or True, "informational")
-    # The server doesn't enforce origin on GET /health (public endpoint), but the Worker gateway will
+    # Public endpoint - CORS enforced by Worker gateway, not the API server
     print("   (Public endpoint - CORS enforced by Worker gateway)")
     print()
 

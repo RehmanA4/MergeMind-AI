@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: mergemind-cloud-lite
+    name: mergemind-ai-backend
     runtime: python
     plan: free
     region: ohio
@@ -17,10 +17,10 @@ services:
         sync: false
       - key: NVIDIA_API_KEY
         sync: false
-      - key: MERGEMIND_TRACE_KEY
+      - key: PROWL_TRACE_KEY
         sync: false
       - key: MERGEMIND_STORAGE_DIR
-        value: /var/data/mergemind-cloud-state
+        value: /tmp/mergemind-cloud-state
       - key: MERGEMIND_UPSTASH_REST_URL
         sync: false
       - key: MERGEMIND_UPSTASH_REST_TOKEN
@@ -46,7 +46,3 @@ services:
       - key: MERGEMIND_PROVIDER_TIMEOUT_S
         value: 15.0
     healthCheckPath: /health
-    disk:
-      name: mergemind-cloud-state
-      mountPath: /var/data
-      sizeGB: 1

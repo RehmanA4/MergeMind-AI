@@ -583,14 +583,13 @@ class TestUpstashRestStorage:
 # ---------------------------------------------------------------------------
 
 class TestStorageBackendSelection:
-    def test_default_storage_is_file_based(self):
+    def test_default_storage_requires_upstash(self):
         os.environ.pop("MERGEMIND_UPSTASH_REST_URL", None)
         os.environ.pop("MERGEMIND_UPSTASH_REST_TOKEN", None)
         cloud_api._STORAGE = None  # reset cached storage
-        st = cloud_api.storage()
-        # Should be a CloudStorage instance (file-based)
-        from mergemind.cloud_storage import CloudStorage
-        assert isinstance(st, CloudStorage)
+        # Upstash is required; file-based fallback is not durable on Render Free.
+        with pytest.raises(cloud_storage.StorageUnavailable):
+            cloud_api.storage()
 
     def test_upstash_storage_when_env_configured(self):
         os.environ["MERGEMIND_UPSTASH_REST_URL"] = "https://mock.upstash.io"

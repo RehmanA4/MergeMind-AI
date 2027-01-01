@@ -37,29 +37,28 @@ def _build_storage():
     """Select the durable storage backend based on environment variables.
 
     If MERGEMIND_UPSTASH_REST_URL and MERGEMIND_UPSTASH_REST_TOKEN are set,
-    use the Upstash REST adapter (fail-closed). Otherwise fall back to
-    file-based CloudStorage for local development.
+    use the Upstash REST adapter (fail-closed). Upstash is required for all
+    persistent quotas and investigation records on Render Free, which has no
+    persistent disk.
     """
     rest_url = os.environ.get("MERGEMIND_UPSTASH_REST_URL", "").strip()
     rest_token = os.environ.get("MERGEMIND_UPSTASH_REST_TOKEN", "").strip()
     prefix = os.environ.get("MERGEMIND_REDIS_PREFIX", "").strip() or None
     daily_budget = int(os.environ.get("MERGEMIND_REDIS_DAILY_BUDGET", "1000"))
 
-    if rest_url or rest_token:
-        # Both must be present for Upstash; partial config is an error.
-        if not rest_url or not rest_token:
-            raise cloud_storage.StorageUnavailable(
-                "Both MERGEMIND_UPSTASH_REST_URL and MERGEMIND_UPSTASH_REST_TOKEN are required"
-            )
-        from mergemind import cloud_upstash
-        return cloud_upstash.UpstashRestStorage(
-            rest_url,
-            rest_token,
-            prefix=prefix,
-            daily_command_budget=daily_budget,
+    if not rest_url or not rest_token:
+        raise cloud_storage.StorageUnavailable(
+            "Upstash is required for persistent quotas and investigation records. "
+            "Set MERGEMIND_UPSTASH_REST_URL and MERGEMIND_UPSTASH_REST_TOKEN."
         )
 
-    return cloud_storage.storage()
+    from mergemind import cloud_upstash
+    return cloud_upstash.UpstashRestStorage(
+        rest_url,
+        rest_token,
+        prefix=prefix,
+        daily_command_budget=daily_budget,
+    )
 
 
 _STORAGE = None
