@@ -155,7 +155,14 @@ export function createGateway(fetchUpstream = (url, options) => fetch(url, optio
       const path = url.pathname;
       const method = request.method;
       if (path !== "/api" && !path.startsWith("/api/")) return env.ASSETS.fetch(request);
-      if (path !== "/api/health" && path !== "/api/capabilities" && path !== LIST && !DETAIL.test(path)) {
+      const API_ROUTES = [
+        "/api/health", "/api/capabilities", "/api/investigations",
+        "/api/state", "/api/produck/status",
+        "/api/blast-radius/options", "/api/blast-radius/export",
+        "/api/run", "/api/run/trace",
+        "/api/kill", "/api/resume", "/api/issue", "/api/approve",
+      ];
+      if (path !== "/api/health" && path !== "/api/capabilities" && path !== LIST && !DETAIL.test(path) && !API_ROUTES.includes(path)) {
         return fail("not_found");
       }
       const create = path === LIST && method === "POST";
