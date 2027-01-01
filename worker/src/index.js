@@ -27,23 +27,9 @@
  */
 
 // ---------------------------------------------------------------------------
-// Configuration (from wrangler.toml vars/secrets)
-// ---------------------------------------------------------------------------
-
-const RENDER_URL = __MERGEMIND_RENDER_URL__ || "";
-const CLOUD_API_KEY = __MERGEMIND_CLOUD_API_KEY__ || ""; // Worker secret, never in browser JS
-const ALLOWED_ORIGIN = __MERGEMIND_ALLOWED_ORIGIN__ || "https://calm-mode-99b7.mohammadabdulrehman717.workers.dev";
-const RATE_LIMIT_RPS = parseFloat(__MERGEMIND_RATE_LIMIT_RPS__ || "2.0");
-const RATE_LIMIT_BURST = parseInt(__MERGEMIND_RATE_LIMIT_BURST__ || "5", 10);
-const MAX_REQUEST_BYTES = parseInt(__MERGEMIND_MAX_REQUEST_BYTES__ || "65536", 10);
-
-// Upstash config for session quota durability (shared with BriefReady AI)
-const UPSTASH_REST_URL = __MERGEMIND_UPSTASH_REST_URL__ || "";
-const UPSTASH_REST_TOKEN = __MERGEMIND_UPSTASH_REST_TOKEN__ || "";
-const REDIS_PREFIX = __MERGEMIND_REDIS_PREFIX__ || "mergemind:v1:";
-
 // Route allowlist: path -> allowed HTTP methods
 // Only these routes are proxied to Render. Everything else serves static assets.
+// ---------------------------------------------------------------------------
 const ROUTE_ALLOWLIST = {
   "/api/health": ["GET", "OPTIONS"],
   "/api/capabilities": ["GET", "OPTIONS"],
@@ -59,15 +45,15 @@ const INVESTIGATION_ID_RE = /^\/api\/investigations\/([A-Za-z0-9_-]{1,128})(\/fi
 
 const buckets = new Map();
 
-function rateLimit(clientIp) {
+function rateLimit(clientIp, rateLimitRps, rateLimitBurst) {
   const now = Date.now();
   let bucket = buckets.get(clientIp);
   if (!bucket) {
-    bucket = { tokens: RATE_LIMIT_BURST, lastRefill: now };
+    bucket = { tokens: rateLimitBurst, lastRefill: now };
     buckets.set(clientIp, bucket);
   }
   const elapsed = (now - bucket.lastRefill) / 1000;
-  bucket.tokens = Math.min(RATE_LIMIT_BURST, bucket.tokens + elapsed * RATE_LIMIT_RPS);
+  bucket.tokens = Math.min(rateLimitBurst, bucket.tokens + elapsed * rateLimitRps);
   bucket.lastRefill = now;
   if (bucket.tokens < 1) {
     return false;
@@ -76,31 +62,19 @@ function rateLimit(clientIp) {
   return true;
 }
 
-// Clean up old buckets periodically (prevent memory growth)
-setInterval(() => {
-  const now = Date.now();
-  for (const [ip, bucket] of buckets.entries()) {
-    if (now - bucket.lastRefill > 300000) { // 5 minutes idle
-      buckets.delete(ip);
-    }
-  }
-}, 60000);
-
 // ---------------------------------------------------------------------------
 // Upstash session quota (durable, shared with BriefReady AI via namespaced keys)
 // ---------------------------------------------------------------------------
 
-const UPSTASH_HOST = UPSTASH_REST_URL ? UPSTASH_REST_URL.replace(/^https:\/\//, "").replace(/\/$/, "") : "";
-const UPSTASH_HEADERS = UPSTASH_REST_TOKEN ? {
-  "Authorization": `Bearer ${UPSTASH_REST_TOKEN}`,
-  "Content-Type": "application/json",
-} : {};
-
-async function upstashRequest(method, path, body) {
-  if (!UPSTASH_HOST || !UPSTASH_REST_TOKEN) return null;
+async function upstashRequest(method, path, body, upstashRestUrl, upstashRestToken) {
+  if (!upstashRestUrl || !upstashRestToken) return null;
   try {
-    const url = `https://${UPSTASH_HOST}${path}`;
-    const opts = { method, headers: { ...UPSTASH_HEADERS } };
+    const host = upstashRestUrl.replace(/^https:\/\//, "").replace(/\/$/, "");
+    const url = `https://${host}${path}`;
+    const opts = {
+      method,
+      headers: { "Authorization": `Bearer ${upstashRestToken}`, "Content-Type": "application/json" },
+    };
     if (body) opts.body = JSON.stringify(body);
     const res = await fetch(url, opts);
     if (!res.ok) return null;
@@ -108,13 +82,13 @@ async function upstashRequest(method, path, body) {
   } catch { return null; }
 }
 
-async function checkSessionQuota(sessionId) {
-  if (!UPSTASH_HOST) return { allowed: true, remaining: null }; // no Upstash, defer to backend
-  const key = `${REDIS_PREFIX}session:${sessionId}:count`;
-  const res = await upstashRequest("POST", "/incrby", { key, amount: 1 });
+async function checkSessionQuota(sessionId, upstashRestUrl, upstashRestToken, redisPrefix) {
+  if (!upstashRestUrl || !upstashRestToken) return { allowed: true, remaining: null }; // no Upstash, defer to backend
+  const key = `${redisPrefix}session:${sessionId}:count`;
+  const res = await upstashRequest("POST", "/incrby", { key, amount: 1 }, upstashRestUrl, upstashRestToken);
   if (!res || res.result === null) return { allowed: true, remaining: null };
   const count = Number(res.result);
-  if (count === 1) await upstashRequest("POST", "/expire", { key, seconds: 86400 });
+  if (count === 1) await upstashRequest("POST", "/expire", { key, seconds: 86400 }, upstashRestUrl, upstashRestToken);
   const limit = 10; // per-session daily quota
   return { allowed: count <= limit, remaining: Math.max(0, limit - count) };
 }
@@ -123,7 +97,7 @@ async function checkSessionQuota(sessionId) {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function corsHeaders(origin) {
+function corsHeaders(origin, allowedOrigin) {
   const headers = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "X-API-Key, Content-Type",
@@ -131,20 +105,20 @@ function corsHeaders(origin) {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
   };
-  if (origin === ALLOWED_ORIGIN) {
+  if (origin === allowedOrigin) {
     headers["Access-Control-Allow-Origin"] = origin;
   }
   return headers;
 }
 
-function jsonResponse(body, status = 200, origin = "") {
-  const headers = { ...corsHeaders(origin), "Content-Type": "application/json" };
+function jsonResponse(body, status = 200, origin = "", allowedOrigin = "") {
+  const headers = { ...corsHeaders(origin, allowedOrigin), "Content-Type": "application/json" };
   return new Response(JSON.stringify(body), { status, headers });
 }
 
-function sanitizedError(message, status, origin = "") {
+function sanitizedError(message, status, origin = "", allowedOrigin = "") {
   // Never leak internal details or credentials
-  return jsonResponse({ error: message }, status, origin);
+  return jsonResponse({ error: message }, status, origin, allowedOrigin);
 }
 
 function isAllowedRoute(pathname, method) {
@@ -166,16 +140,28 @@ function makeSessionId() {
   return Array.from(arr, b => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Missing-secret guard: if required secrets are not configured, API requests
+// fail closed with HTTP 503. Static asset serving continues to work.
+function secretsConfigured(renderUrl, cloudApiKey) {
+  return Boolean(renderUrl && cloudApiKey);
+}
+
 // ---------------------------------------------------------------------------
 // Worker entry point
 // ---------------------------------------------------------------------------
 
 export default {
   async fetch(request, env, ctx) {
-    // Allow wrangler secrets to override build-time constants
-    const renderUrl = env.MERGEMIND_RENDER_URL || RENDER_URL;
-    const cloudApiKey = env.MERGEMIND_CLOUD_API_KEY || CLOUD_API_KEY;
-    const allowedOrigin = env.MERGEMIND_ALLOWED_ORIGIN || ALLOWED_ORIGIN;
+    // Read all configuration from env bindings at request time.
+    const renderUrl = env.MERGEMIND_RENDER_URL || "";
+    const cloudApiKey = env.MERGEMIND_CLOUD_API_KEY || "";
+    const allowedOrigin = env.MERGEMIND_ALLOWED_ORIGIN || "https://calm-mode-99b7.mohammadabdulrehman717.workers.dev";
+    const rateLimitRps = parseFloat(env.MERGEMIND_RATE_LIMIT_RPS || "2.0");
+    const rateLimitBurst = parseInt(env.MERGEMIND_RATE_LIMIT_BURST || "5", 10);
+    const maxRequestBytes = parseInt(env.MERGEMIND_MAX_REQUEST_BYTES || "65536", 10);
+    const upstashRestUrl = env.MERGEMIND_UPSTASH_REST_URL || "";
+    const upstashRestToken = env.MERGEMIND_UPSTASH_REST_TOKEN || "";
+    const redisPrefix = env.MERGEMIND_REDIS_PREFIX || "mergemind:v1:";
 
     const origin = request.headers.get("Origin") || "";
     const url = new URL(request.url);
@@ -185,13 +171,13 @@ export default {
     // CORS preflight
     if (method === "OPTIONS") {
       if (isAllowedRoute(pathname, method)) {
-        return new Response(null, { status: 204, headers: corsHeaders(origin) });
+        return new Response(null, { status: 204, headers: corsHeaders(origin, allowedOrigin) });
       }
       // Non-API OPTIONS: serve assets or return 204
       try {
         return await env.ASSETS.fetch(request);
       } catch (err) {
-        return new Response(null, { status: 204, headers: corsHeaders(origin) });
+        return new Response(null, { status: 204, headers: corsHeaders(origin, allowedOrigin) });
       }
     }
 
@@ -202,16 +188,21 @@ export default {
 
     // Route allowlist - only /api/* routes are proxied to Render
     if (isAllowedRoute(pathname, method)) {
+      // Fail closed if required secrets are missing
+      if (!secretsConfigured(renderUrl, cloudApiKey)) {
+        return sanitizedError("backend unavailable", 503, origin);
+      }
+
       // Rate limit per client IP
       const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-      if (!rateLimit(clientIp)) {
+      if (!rateLimit(clientIp, rateLimitRps, rateLimitBurst)) {
         return sanitizedError("rate limit exceeded", 429, origin);
       }
 
       // Request size limit (only for POST)
       if (method === "POST") {
         const contentLength = request.headers.get("Content-Length");
-        if (contentLength && parseInt(contentLength, 10) > MAX_REQUEST_BYTES) {
+        if (contentLength && parseInt(contentLength, 10) > maxRequestBytes) {
           return sanitizedError("request body too large", 413, origin);
         }
       }
@@ -219,7 +210,7 @@ export default {
       // Session-based quota for investigation creation (durable via Upstash)
       if (method === "POST" && pathname === "/api/investigations") {
         const sessionId = makeSessionId();
-        const quota = await checkSessionQuota(sessionId);
+        const quota = await checkSessionQuota(sessionId, upstashRestUrl, upstashRestToken, redisPrefix);
         if (!quota.allowed) {
           return sanitizedError("session investigation quota exceeded", 429, origin);
         }
@@ -247,7 +238,7 @@ export default {
           }
           return new Response(JSON.stringify(parsed), {
             status: response.status,
-            headers: { ...corsHeaders(origin), "Content-Type": "application/json" },
+            headers: { ...corsHeaders(origin, allowedOrigin), "Content-Type": "application/json" },
           });
         } catch (err) {
           return sanitizedError("backend unavailable", 502, origin);
@@ -277,7 +268,7 @@ export default {
 
         return new Response(JSON.stringify(parsed), {
           status: response.status,
-          headers: { ...corsHeaders(origin), "Content-Type": "application/json" },
+          headers: { ...corsHeaders(origin, allowedOrigin), "Content-Type": "application/json" },
         });
       } catch (err) {
         // Fail closed: return generic error, never leak backend details
