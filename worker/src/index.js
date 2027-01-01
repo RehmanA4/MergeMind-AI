@@ -29,15 +29,29 @@
 // ---------------------------------------------------------------------------
 // Route allowlist: path -> allowed HTTP methods
 // Only these routes are proxied to Render. Everything else serves static assets.
+// API routes NOT in this list return JSON 404, never HTML.
 // ---------------------------------------------------------------------------
 const ROUTE_ALLOWLIST = {
   "/api/health": ["GET", "OPTIONS"],
   "/api/capabilities": ["GET", "OPTIONS"],
+  "/api/state": ["GET", "OPTIONS"],
+  "/api/produck/status": ["GET", "OPTIONS"],
+  "/api/blast-radius/options": ["GET", "OPTIONS"],
+  "/api/blast-radius/export": ["GET", "OPTIONS"],
+  "/api/run": ["GET", "OPTIONS"],
+  "/api/run/trace": ["GET", "OPTIONS"],
+  "/api/kill": ["POST", "OPTIONS"],
+  "/api/resume": ["POST", "OPTIONS"],
+  "/api/issue": ["POST", "OPTIONS"],
+  "/api/approve": ["POST", "OPTIONS"],
   "/api/investigations": ["GET", "POST", "OPTIONS"],
 };
 
 // Investigation sub-routes: /api/investigations/{id}[/findings|/evidence]
 const INVESTIGATION_ID_RE = /^\/api\/investigations\/([A-Za-z0-9_-]{1,128})(\/findings|\/evidence)?$/;
+
+// API path prefix - anything starting with /api/ is an API route
+const API_PREFIX = "/api/";
 
 // ---------------------------------------------------------------------------
 // Rate limiting (in-memory token bucket, per client IP)
@@ -183,27 +197,27 @@ export default {
 
     // CORS origin check
     if (origin && origin !== allowedOrigin) {
-      return sanitizedError("origin not allowed", 403, origin);
+      return sanitizedError("origin not allowed", 403, origin, allowedOrigin);
     }
 
     // Route allowlist - only /api/* routes are proxied to Render
     if (isAllowedRoute(pathname, method)) {
       // Fail closed if required secrets are missing
       if (!secretsConfigured(renderUrl, cloudApiKey)) {
-        return sanitizedError("backend unavailable", 503, origin);
+        return sanitizedError("backend unavailable", 503, origin, allowedOrigin);
       }
 
       // Rate limit per client IP
       const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
       if (!rateLimit(clientIp, rateLimitRps, rateLimitBurst)) {
-        return sanitizedError("rate limit exceeded", 429, origin);
+        return sanitizedError("rate limit exceeded", 429, origin, allowedOrigin);
       }
 
       // Request size limit (only for POST)
       if (method === "POST") {
         const contentLength = request.headers.get("Content-Length");
         if (contentLength && parseInt(contentLength, 10) > maxRequestBytes) {
-          return sanitizedError("request body too large", 413, origin);
+          return sanitizedError("request body too large", 413, origin, allowedOrigin);
         }
       }
 
@@ -212,7 +226,7 @@ export default {
         const sessionId = makeSessionId();
         const quota = await checkSessionQuota(sessionId, upstashRestUrl, upstashRestToken, redisPrefix);
         if (!quota.allowed) {
-          return sanitizedError("session investigation quota exceeded", 429, origin);
+          return sanitizedError("session investigation quota exceeded", 429, origin, allowedOrigin);
         }
         // Inject session ID into the request body for report ownership tracking
         let body = null;
@@ -241,7 +255,7 @@ export default {
             headers: { ...corsHeaders(origin, allowedOrigin), "Content-Type": "application/json" },
           });
         } catch (err) {
-          return sanitizedError("backend unavailable", 502, origin);
+          return sanitizedError("backend unavailable", 502, origin, allowedOrigin);
         }
       }
 
@@ -272,7 +286,7 @@ export default {
         });
       } catch (err) {
         // Fail closed: return generic error, never leak backend details
-        return sanitizedError("backend unavailable", 502, origin);
+        return sanitizedError("backend unavailable", 502, origin, allowedOrigin);
       }
     }
 
@@ -286,7 +300,7 @@ export default {
         indexUrl.pathname = "/index.html";
         return await env.ASSETS.fetch(indexUrl);
       } catch (err2) {
-        return sanitizedError("not found", 404, origin);
+        return sanitizedError("not found", 404, origin, allowedOrigin);
       }
     }
   },
