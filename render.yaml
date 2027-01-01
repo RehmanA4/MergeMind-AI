@@ -12,7 +12,7 @@ services:
       - key: PYTHON_VERSION
         value: 3.12
       - key: MERGEMIND_CLOUD_API_KEY
-        generateValue: true
+        sync: false
       - key: PRODUCK_API_KEY
         sync: false
       - key: NVIDIA_API_KEY

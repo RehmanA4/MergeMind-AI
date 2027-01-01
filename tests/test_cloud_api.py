@@ -320,12 +320,21 @@ class TestUpstashRestStorage:
             with pytest.raises(StorageUnavailable):
                 storage.read_session("s1")
 
-    def test_upstash_connection_error_raises_storage_unavailable(self):
+    def test_upstash_connection_error_raises_storage_unavailable(self, monkeypatch):
         from mergemind import cloud_upstash
-        storage = cloud_upstash.UpstashRestStorage("https://nonexistent.invalid", "token")
-        storage._timeout = 0.5
+
+        def offline(*args, **kwargs):
+            raise TimeoutError("test connection timed out")
+
+        monkeypatch.setattr("http.client.HTTPSConnection.request", offline)
+        storage = cloud_upstash.UpstashRestStorage("https://mock.upstash.io", "token")
         with pytest.raises(StorageUnavailable):
             storage.read_session("s1")
+
+    def test_upstash_rejects_other_hosts(self):
+        from mergemind import cloud_upstash
+        with pytest.raises(StorageUnavailable):
+            cloud_upstash.UpstashRestStorage("https://nonexistent.invalid", "token")
 
     def test_upstash_rejects_http_url(self):
         from mergemind import cloud_upstash

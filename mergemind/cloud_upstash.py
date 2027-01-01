@@ -15,8 +15,7 @@ Upstash free tier: https://upstash.com/redis
 
 REST contract:
   GET  /{command}/{key}          - read (GET, GETDEL, etc.)
-  POST /{command}                - write (SET, INCR, EXPIRE, EVAL, etc.)
-    Body: {"key": "...", "value": "...", "amount": N, ...}
+  POST /                         - Redis command as a JSON array
   Authorization: Bearer <rest_token>
 
 All write operations are gated through a single REST endpoint with a JSON body.
@@ -110,6 +109,22 @@ def _validate_key(key: str, prefix: str) -> str:
 # Commands that are explicitly prohibited. We never call these.
 _PROHIBITED_COMMANDS: frozenset[str] = frozenset({"flushall", "flushdb", "del", "keys"})
 
+_ADMIT_INVESTIGATION = """
+local session = tonumber(redis.call('GET', KEYS[1]) or '0')
+local global = tonumber(redis.call('GET', KEYS[2]) or '0')
+if session >= tonumber(ARGV[1]) then return {0, 0} end
+if global >= tonumber(ARGV[2]) then return {0, 1} end
+redis.call('SET', KEYS[3], ARGV[4], 'EX', ARGV[5])
+redis.call('LPUSH', KEYS[4], ARGV[6])
+redis.call('LTRIM', KEYS[4], 0, 19)
+redis.call('EXPIRE', KEYS[4], ARGV[5])
+session = redis.call('INCR', KEYS[1])
+global = redis.call('INCR', KEYS[2])
+if session == 1 then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
+if global == 1 then redis.call('EXPIRE', KEYS[2], ARGV[3]) end
+return {session, global}
+"""
+
 # Conservative command budget for sharing with BriefReady AI.
 # Upstash free tier: 10,000 commands/day. Reserve 90% for BriefReady AI.
 _DEFAULT_DAILY_COMMAND_BUDGET = 1000
@@ -197,8 +212,8 @@ return 1
         if url.startswith("http://"):
             raise StorageUnavailable("Upstash REST URL must use https://")
         url = url.rstrip("/")
-        if "/" in url:
-            raise StorageUnavailable("Upstash REST URL must be a host only (no path)")
+        if not re.fullmatch(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.upstash\.io", url):
+            raise StorageUnavailable("Upstash REST URL must name an Upstash hostname")
         self._host = url
         self._token = rest_token
         self._default_ttl_s = default_ttl_s
@@ -240,10 +255,10 @@ return 1
 
     # -- low-level REST -----------------------------------------------------
 
-    def _request(self, method: str, path: str, body: Optional[dict] = None) -> dict:
+    def _request(self, method: str, path: str, body: Optional[list] = None) -> dict:
         """Perform one Upstash REST request. Returns the parsed JSON body."""
         # Prohibited commands are never sent.
-        cmd = path.strip("/").split("/", 1)[0].lower()
+        cmd = str(body[0]).lower() if body else path.strip("/").split("/", 1)[0].lower()
         if cmd in _PROHIBITED_COMMANDS:
             raise StorageUnavailable(f"prohibited command: {cmd}")
 
@@ -263,19 +278,15 @@ return 1
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8", errors="replace")
             if not (200 <= resp.status < 300):
-                raise StorageUnavailable(
-                    f"Upstash REST {method} {path} returned HTTP {resp.status}: {raw[:200]}"
-                )
-            if not raw.strip():
-                return {}
-            try:
-                return json.loads(raw)
-            except json.JSONDecodeError:
-                return {"raw": raw}
+                raise StorageUnavailable(f"Upstash REST returned HTTP {resp.status}")
+            result = json.loads(raw)
+            if not isinstance(result, dict) or "result" not in result or result.get("error"):
+                raise StorageUnavailable("Upstash returned an invalid result")
+            return result
         except StorageUnavailable:
             raise
-        except (OSError, http.client.HTTPException, TimeoutError) as exc:
-            raise StorageUnavailable(f"Upstash REST request failed: {exc}") from exc
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise StorageUnavailable("Upstash REST request failed") from exc
         finally:
             try:
                 conn.close()
@@ -292,22 +303,19 @@ return 1
 
     def _set(self, key: str, value: str, ttl_s: Optional[int] = None) -> None:
         """SET a namespaced string value in Redis, optionally with TTL."""
-        body: dict = {"key": key, "value": value}
+        command = ["SET", key, value]
         if ttl_s is not None:
-            body["ex"] = ttl_s
-        path = "/set"
-        if ttl_s is not None:
-            path = "/setex"
-        self._request("POST", path, body)
+            command.extend(["EX", ttl_s])
+        self._request("POST", "/", command)
 
     def _incr(self, key: str, amount: int = 1) -> int:
         """Atomically increment a namespaced counter. Returns the new value."""
-        result = self._request("POST", "/incrby", {"key": key, "amount": amount})
+        result = self._request("POST", "/", ["INCRBY", key, amount])
         return int(result.get("result", 0))
 
     def _expire(self, key: str, ttl_s: int) -> None:
         """Set TTL on a namespaced key."""
-        self._request("POST", "/expire", {"key": key, "seconds": ttl_s})
+        self._request("POST", "/", ["EXPIRE", key, ttl_s])
 
     def _eval(self, lua_script: str, keys: list[str], args: list) -> dict:
         """Execute a Lua script on namespaced keys.
@@ -316,13 +324,29 @@ return 1
         being sent to Redis.
         """
         validated_keys = [_validate_key(k, self._prefix) for k in keys]
-        body = {
-            "key": validated_keys[0] if validated_keys else "",
-            "keys": validated_keys,
-            "args": args,
-        }
-        # Upstash REST supports EVAL via POST /eval with a JSON body.
-        return self._request("POST", "/eval", body)
+        return self._request("POST", "/", ["EVAL", lua_script, len(keys), *validated_keys, *args])
+
+    def probe(self) -> None:
+        self.read_global()
+
+    def admit_investigation(self, owner: str, identifier: str, data: str,
+                            session_limit: int, global_limit: int, quota_ttl: int) -> tuple[int, int]:
+        keys = [self._namespaced_key("session", f"{owner}:count"),
+                self._namespaced_key("global", "quota:count"),
+                self._namespaced_key("evidence", identifier),
+                self._namespaced_key("evidence", f"owner-{owner}")]
+        result = self._eval(_ADMIT_INVESTIGATION, keys, [session_limit, global_limit, quota_ttl,
+                                                        data, self._default_ttl_s, identifier])["result"]
+        if not (isinstance(result, list) and len(result) == 2 and all(type(n) is int for n in result)):
+            raise StorageUnavailable("Upstash returned invalid quota counters")
+        return result[0], result[1]
+
+    def list_investigations(self, owner: str) -> list[str]:
+        key = self._namespaced_key("evidence", f"owner-{owner}")
+        result = self._request("POST", "/", ["LRANGE", key, 0, 19])["result"]
+        if not isinstance(result, list) or any(not isinstance(item, str) for item in result):
+            raise StorageUnavailable("Upstash returned an invalid report index")
+        return result
 
     # -- CloudStorage-compatible interface ----------------------------------
 

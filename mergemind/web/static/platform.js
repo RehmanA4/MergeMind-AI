@@ -586,67 +586,146 @@ function investigate() {
   const message = h("p", "inline-message", "Checking the live service…");
   message.setAttribute("role", "status");
   const results = h("div", "stack");
+  const history = h("div", "toolbar");
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const validId = id => typeof id === "string" && /^blast-[a-f0-9]{32}$/.test(id);
   let ready = false;
   let busy = false;
-  const start = button("Run live investigation", "plus", async () => {
-    if (!ready || busy) return;
-    busy = true;
-    start.disabled = true;
-    results.replaceChildren();
-    message.textContent = "Starting the live investigation…";
-    try {
-      const accepted = await cloudApi("/api/investigations", {create:true});
-      const id = accepted.investigation_id;
-      if (!/^blast-[a-f0-9]{32}$/.test(id || "")) throw new Error("Invalid investigation receipt.");
-      const scope = "/api/investigations/" + id;
-      let done = false;
-      for (let attempt = 0; attempt < 42; attempt++) {
-        await new Promise(resolve => setTimeout(resolve, 3000));
-        const snapshot = await cloudApi(scope);
+
+  function controls() {
+    start.disabled = !ready || busy;
+    check.disabled = busy;
+    for (const item of history.querySelectorAll("button")) item.disabled = !ready || busy;
+  }
+
+  function reports(ids) {
+    if (!Array.isArray(ids)) throw new Error("The report list could not be read.");
+    history.replaceChildren();
+    const available = ids.filter(validId);
+    if (!available.length) {
+      history.append(h("p", "muted", "There are no investigations in this browser session."));
+      return;
+    }
+    const select = h("select", "", ...available.map(id => h("option", "", id)));
+    select.setAttribute("aria-label", "Previous investigations");
+    history.append(select, button("Open investigation", "arrow", () => execute(() => follow(select.value)), "button button-subtle"));
+    controls();
+  }
+
+  async function connect() {
+    ready = false;
+    controls();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      message.textContent = attempt ? "Waiting for the live service to start…" : "Checking the live service…";
+      try {
+        const health = await cloudApi("/api/health");
+        if (health.storage !== "ok") throw new Error("Report storage is unavailable. Recorded workspaces are available.");
+        const caps = await cloudApi("/api/capabilities");
+        if (caps.live_investigation_ready !== true) throw new Error("The live service is unavailable. Recorded workspaces are available.");
+        reports((await cloudApi("/api/investigations")).investigations);
+        ready = true;
+        message.textContent = caps.providers_configured?.produck && caps.providers_configured?.model
+          ? "Cloud Lite is ready. Report access stays in this browser session."
+          : "Cloud Lite is ready with partial provider configuration. Missing evidence will be shown in the result.";
+        return;
+      } catch (error) {
+        if (attempt === 2 || ![503, 504].includes(error.status)) throw error;
+        await sleep(1500 * (attempt + 1));
+      }
+    }
+  }
+
+  function renderResult(id, findings, evidence) {
+    const score = typeof findings.risk_score === "number" ? findings.risk_score + "/100" : "Not available";
+    const downloadButton = button("Download signed evidence", "download", () => {
+      download(id + "-evidence.json", JSON.stringify(evidence.signed_export, null, 2), "application/json");
+    }, "button button-subtle");
+    downloadButton.disabled = !evidence.signed_export?.signature;
+    const operations = [...(evidence.external_evidence?.operations || []), ...(evidence.security?.lookups || [])];
+    const model = evidence.model_reasoning;
+    const partial = evidence.external_evidence?.status !== "verified" || model?.status !== "verified_tool_output";
+    results.replaceChildren(panel(partial ? "Partial live assessment" : "Live assessment",
+      "Calculated from this investigation and its available evidence.",
+      h("div", "pad stack",
+        rows([["Risk", score], ["Merge readiness", human(findings.readiness)],
+              ["External coverage", human(evidence.external_evidence?.status)],
+              ["NVIDIA output", human(model?.status || "not_requested")]]),
+        h("h3", "", "Vulnerability findings"),
+        findings.findings?.length ? h("ul", "item-list", findings.findings.map(item =>
+          h("li", "record", [item.id, item.package, human(item.status), item.severity,
+            item.fixed_versions?.length ? "fixed in " + item.fixed_versions.join(", ") : null].filter(Boolean).join(" · "))))
+          : h("p", "muted", "No advisory was recorded. Missing evidence does not establish safety."),
+        h("h3", "", "Provider operations"),
+        operations.length ? h("ul", "item-list", operations.map(row =>
+          h("li", "record", [row.operation, row.evidence_id, row.version, human(row.status),
+            row.upstream_status ? "HTTP " + row.upstream_status : null].filter(Boolean).join(" · "))))
+          : h("p", "muted", "No provider evidence was returned."),
+        downloadButton)));
+  }
+
+  async function follow(id) {
+    if (!validId(id)) throw new Error("Invalid investigation receipt.");
+    const scope = "/api/investigations/" + id;
+    const deadline = Date.now() + 150000;
+    const signal = AbortSignal.timeout(150000);
+    while (Date.now() < deadline) {
+      try {
+        const snapshot = await cloudApi(scope, {signal});
         message.textContent = "Investigation " + human(snapshot.status).toLowerCase() + " · " + id;
         if (snapshot.status === "failed") throw new Error(snapshot.error || "The investigation could not complete.");
         if (snapshot.status === "completed") {
-          const findings = await cloudApi(scope + "/findings");
-          const evidence = await cloudApi(scope + "/evidence");
-          const score = typeof findings.risk_score === "number" ? `${findings.risk_score}/100` : "Not available";
-          const downloadButton = button("Download signed evidence", "download", () => {
-            download(`${id}-evidence.json`, JSON.stringify(evidence.signed_export,null,2), "application/json");
-          }, "button button-subtle");
-          downloadButton.disabled = !evidence.signed_export?.signature;
-          const operations = (evidence.external_evidence?.operations || []).map(row =>
-            h("li", "record", row.operation, " · ", human(row.status),
-              row.upstream_status ? ` · HTTP ${row.upstream_status}` : ""));
-          const model = evidence.model_reasoning;
-          results.replaceChildren(
-            panel("Live assessment", "Calculated from the current signed investigation.",
-              h("div", "pad stack",
-                rows([["Risk", score], ["Merge readiness", human(findings.readiness)],
-                      ["External coverage", human(evidence.external_evidence?.status)],
-                      ["NVIDIA output", human(model?.status || "not_requested")]]),
-                h("h3", "", "Vulnerability findings"),
-                findings.findings?.length ? h("ul", "item-list", findings.findings.map(item =>
-                  h("li", "record", item.id, " · ", item.package, " · ", human(item.status))))
-                  : h("p", "muted", "No advisory was recorded. Missing evidence does not establish safety."),
-                h("h3", "", "Provider operations"), h("ul", "item-list", operations), downloadButton)));
-          done = true;
-          break;
+          const findings = await cloudApi(scope + "/findings", {signal});
+          const evidence = await cloudApi(scope + "/evidence", {signal});
+          renderResult(id, findings, evidence);
+          return;
         }
+      } catch (error) {
+        if (signal.aborted) break;
+        if (![429, 503, 504].includes(error.status)) throw error;
+        message.textContent = "Waiting to reconnect to the investigation…";
       }
-      if (!done) throw new Error("The result did not arrive in the browser’s polling window.");
-    } catch (error) { message.textContent = error.message; }
-    finally { busy = false; start.disabled = !ready; }
-  }, "button button-primary");
-  start.disabled = true;
-  cloudApi("/api/capabilities").then(value => {
-    ready = value.live_investigation_ready === true;
-    start.disabled = !ready;
-    message.textContent = ready ? "Cloud Lite is ready. Report access stays in this browser session."
-      : "The live backend is unavailable. The eleven recorded workspaces remain available.";
-  }).catch(() => { message.textContent = "The live backend is unavailable. The recorded workspaces remain available."; });
+      await sleep(4000);
+    }
+    throw new Error("The investigation may still be running. Check the connection and reopen it from previous investigations.");
+  }
+
+  async function execute(operation) {
+    if (busy) return;
+    busy = true;
+    controls();
+    try {
+      await operation();
+    } catch (error) {
+      message.textContent = error.message;
+      if (error.status === 401) ready = false;
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+
+  const start = button("Run live investigation", "plus", () => execute(async () => {
+    results.replaceChildren();
+    message.textContent = "Starting the live investigation…";
+    let accepted;
+    try {
+      accepted = await cloudApi("/api/investigations", {create:true});
+    } catch (error) {
+      if ([503, 504].includes(error.status)) {
+        throw new Error(error.message + " Check previous investigations before starting another.");
+      }
+      throw error;
+    }
+    await follow(accepted.investigation_id);
+    try { reports((await cloudApi("/api/investigations")).investigations); } catch {}
+  }), "button button-primary");
+  const check = button("Check connection", "refresh", () => execute(connect), "button button-subtle");
+  void execute(connect);
   return h("div", "stack",
     panel("Controlled dependency downgrade",
       "Compare pinned synthetic snapshots of requests 2.32.5 → 2.19.1. GitHub adds public repository context.",
-      h("div", "pad stack", h("p", "muted", "Cloud Lite uses read-only provider calls. Docker, shell execution and private operator controls are disabled."), start, message)),
+      h("div", "pad stack", h("p", "muted", "Cloud Lite uses read-only provider calls. Docker, shell execution and private operator controls are disabled."),
+        h("div", "toolbar", start, check), message, history)),
     results);
 }
 function settings() {

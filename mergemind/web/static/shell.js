@@ -105,12 +105,45 @@ export async function api(path, { data, signal } = {}) {
 }
 
 export async function cloudApi(path, {create = false, signal} = {}) {
-  if (!cloud || !/^\/api\/(?:capabilities|investigations(?:\/blast-[a-f0-9]{32}(?:\/(?:findings|evidence))?)?)$/.test(path)
+  if (!cloud || !/^\/api\/(?:health|capabilities|investigations(?:\/blast-[a-f0-9]{32}(?:\/(?:findings|evidence))?)?)$/.test(path)
       || (create && path !== "/api/investigations")) throw new Error("Live investigation is unavailable.");
-  const response = await fetch(path, {method:create ? "POST" : "GET", credentials:"same-origin", cache:"no-store", signal});
-  const value = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(value.error || "Live investigation is unavailable.");
+  const deadline = AbortSignal.timeout(28000);
+  const headers = {Accept:"application/json"};
+  if (create) headers["Content-Type"] = "application/json";
+  let response, value;
+  try {
+    response = await fetch(path, {method:create ? "POST" : "GET", headers, body:create ? "{}" : undefined,
+      credentials:"same-origin", cache:"no-store", redirect:"error", signal:signal ? AbortSignal.any([signal, deadline]) : deadline});
+    value = await response.json();
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (deadline.aborted) throw new CloudApiError("timeout", 504);
+    throw new CloudApiError("unavailable", 503);
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new CloudApiError("unavailable", 503);
+  if (!response.ok) throw new CloudApiError(value.code, response.status);
   return value;
+}
+
+const cloudMessages = {
+  session_expired:"This browser session expired. Check the connection to start a new session.",
+  session_required:"Check the connection to start a browser session.",
+  not_found:"This investigation is unavailable in the current browser session.",
+  session_quota:"This browser session has reached its investigation quota.",
+  global_quota:"The public investigation quota has been reached. Try again after the quota resets.",
+  rate_limited:"Too many requests. Wait briefly and try again.",
+  busy:"The service is already running an investigation. Wait briefly and try again.",
+  storage_unavailable:"The live service cannot reach its report storage. Recorded workspaces are available.",
+  timeout:"The live service did not respond in time. Render may be starting up.",
+  unavailable:"The live investigation service is temporarily unavailable. Recorded workspaces are available.",
+};
+
+export class CloudApiError extends Error {
+  constructor(code, status) {
+    super(Object.hasOwn(cloudMessages, code) ? cloudMessages[code] : cloudMessages.unavailable);
+    this.code = code;
+    this.status = status;
+  }
 }
 
 export const context = new EventTarget();
