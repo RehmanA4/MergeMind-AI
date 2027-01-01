@@ -1,0 +1,52 @@
+services:
+  - type: web
+    name: mergemind-cloud-lite
+    runtime: python
+    plan: free
+    region: ohio
+    buildCommand: "pip install --no-cache-dir -r requirements.txt"
+    startCommand: "MERGEMIND_PROFILE=CLOUD_LITE python -m mergemind serve-cloud --host 0.0.0.0 --port $PORT"
+    envVars:
+      - key: MERGEMIND_PROFILE
+        value: CLOUD_LITE
+      - key: PYTHON_VERSION
+        value: 3.12
+      - key: MERGEMIND_CLOUD_API_KEY
+        generateValue: true
+      - key: PRODUCK_API_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: MERGEMIND_TRACE_KEY
+        sync: false
+      - key: MERGEMIND_STORAGE_DIR
+        value: /var/data/mergemind-cloud-state
+      - key: MERGEMIND_UPSTASH_REST_URL
+        sync: false
+      - key: MERGEMIND_UPSTASH_REST_TOKEN
+        sync: false
+      - key: MERGEMIND_REDIS_PREFIX
+        value: mergemind:v1:
+      - key: MERGEMIND_REDIS_DAILY_BUDGET
+        value: 1000
+      - key: MERGEMIND_ALLOWED_ORIGIN
+        value: https://calm-mode-99b7.mohammadabdulrehman717.workers.dev
+      - key: MERGEMIND_RATE_LIMIT_RPS
+        value: 2.0
+      - key: MERGEMIND_RATE_LIMIT_BURST
+        value: 5
+      - key: MERGEMIND_MAX_REQUEST_BYTES
+        value: 65536
+      - key: MERGEMIND_MAX_CONCURRENT_INVESTIGATIONS
+        value: 1
+      - key: MERGEMIND_SESSION_QUOTA_PER_DAY
+        value: 10
+      - key: MERGEMIND_GLOBAL_DAILY_BUDGET
+        value: 100
+      - key: MERGEMIND_PROVIDER_TIMEOUT_S
+        value: 15.0
+    healthCheckPath: /health
+    disk:
+      name: mergemind-cloud-state
+      mountPath: /var/data
+      sizeGB: 1

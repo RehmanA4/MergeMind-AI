@@ -232,6 +232,9 @@ def main() -> None:
     t.add_argument("--only", help="comma-separated file number prefixes, e.g. 16,17,18")
     from mergemind.produck import cli as produck_cli
     produck_cli.add_parser(sub)
+    sc = sub.add_parser("serve-cloud", help="serve the CLOUD_LITE public API (requires MERGEMIND_PROFILE=CLOUD_LITE)")
+    sc.add_argument("--host", default="0.0.0.0", help="bind host")
+    sc.add_argument("--port", type=int, default=8080, help="bind port")
     blast = sub.add_parser("blast-radius", help="analyze Python import impact between local Git commits")
     blast.add_argument("--repo", type=Path, required=True)
     blast.add_argument("--base", required=True)
@@ -406,6 +409,10 @@ def main() -> None:
     elif a.cmd == "trap":
         from mergemind.verification.trap import run_pack
         run_pack(Path(a.pack), a.only)
+    elif a.cmd == "serve-cloud":
+        os.environ["MERGEMIND_PROFILE"] = "CLOUD_LITE"
+        from mergemind import cloud_api
+        cloud_api.serve(host=a.host, port=a.port)
 
 
 if __name__ == "__main__":

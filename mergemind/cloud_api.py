@@ -1,0 +1,458 @@
+"""Secure public API server for the CLOUD_LITE profile.
+
+Built exclusively on the Python standard library (http.server, threading,
+hmac, hashlib, json) so it fits within Render Free's 512 MB RAM without
+installing Flask, FastAPI, or other heavy frameworks.
+
+The existing operator dashboard (dashboard.py) is NOT exposed. This is a
+separate, minimal API with authentication, rate limiting, CORS restrictions,
+quota enforcement, and input validation.
+
+Endpoints:
+  GET    /health                         - public, no auth
+  GET    /capabilities                   - public, no auth
+  POST   /investigations                 - auth required, rate limited
+  GET    /investigations/{id}            - auth required
+  GET    /investigations/{id}/findings   - auth required
+  GET    /investigations/{id}/evidence   - auth required
+  OPTIONS  /*                            - CORS preflight
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+from mergemind import cloud_security, cloud_storage, cloud_investigation, profiles
+
+# ---------------------------------------------------------------------------
+# Storage backend selection
+# ---------------------------------------------------------------------------
+
+
+def _build_storage():
+    """Select the durable storage backend based on environment variables.
+
+    If MERGEMIND_UPSTASH_REST_URL and MERGEMIND_UPSTASH_REST_TOKEN are set,
+    use the Upstash REST adapter (fail-closed). Otherwise fall back to
+    file-based CloudStorage for local development.
+    """
+    rest_url = os.environ.get("MERGEMIND_UPSTASH_REST_URL", "").strip()
+    rest_token = os.environ.get("MERGEMIND_UPSTASH_REST_TOKEN", "").strip()
+    prefix = os.environ.get("MERGEMIND_REDIS_PREFIX", "").strip() or None
+    daily_budget = int(os.environ.get("MERGEMIND_REDIS_DAILY_BUDGET", "1000"))
+
+    if rest_url or rest_token:
+        # Both must be present for Upstash; partial config is an error.
+        if not rest_url or not rest_token:
+            raise cloud_storage.StorageUnavailable(
+                "Both MERGEMIND_UPSTASH_REST_URL and MERGEMIND_UPSTASH_REST_TOKEN are required"
+            )
+        from mergemind import cloud_upstash
+        return cloud_upstash.UpstashRestStorage(
+            rest_url,
+            rest_token,
+            prefix=prefix,
+            daily_command_budget=daily_budget,
+        )
+
+    return cloud_storage.storage()
+
+
+_STORAGE = None
+
+
+def storage():
+    global _STORAGE
+    if _STORAGE is None:
+        _STORAGE = _build_storage()
+    return _STORAGE
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+API_HOST = os.environ.get("MERGEMIND_API_HOST", "0.0.0.0")
+API_PORT = int(os.environ.get("MERGEMIND_API_PORT", "8080"))
+
+# Maximum concurrent investigation threads.
+_MAX_INVESTIGATION_THREADS = int(
+    os.environ.get("MERGEMIND_MAX_INVESTIGATION_THREADS", "1")
+)
+_investigation_semaphore = threading.BoundedSemaphore(_MAX_INVESTIGATION_THREADS)
+
+# Track active investigation threads for status reporting.
+_ACTIVE_THREADS: dict[str, threading.Thread] = {}
+_ACTIVE_THREADS_LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _json_response(handler, code: int, body: dict, origin: str = "", cors: bool = True):
+    payload = json.dumps(body, ensure_ascii=True).encode("utf-8")
+    handler.send_response(code)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(payload)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.send_header("Referrer-Policy", "no-referrer")
+    if cors and origin:
+        allowed = cloud_security.cors_origin(origin)
+        if allowed:
+            handler.send_header("Access-Control-Allow-Origin", allowed)
+            handler.send_header("Access-Control-Allow-Headers", "X-API-Key, Content-Type")
+            handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+    handler.end_headers()
+    handler.wfile.write(payload)
+
+
+def _error_response(handler, code: int, message: str, origin: str = "", exc=None):
+    _json_response(handler, code, {"error": message, "type": exc.__class__.__name__ if exc else "error"}, origin=origin)
+
+
+def _read_body(handler) -> bytes:
+    length = int(handler.headers.get("Content-Length") or "0")
+    if length > cloud_security.CLOUD_MAX_REQUEST_BYTES:
+        raise cloud_security.CloudSecurityError("request body too large")
+    return handler.rfile.read(length)
+
+
+def _client_id(handler) -> str:
+    # Use the client IP as the rate-limit key. X-Forwarded-For is not trusted
+    # because there is no reverse proxy in the threat model for this API.
+    return handler.client_address[0] if handler.client_address else "unknown"
+
+
+def _require_auth(handler) -> str:
+    origin = handler.headers.get("Origin", "")
+    try:
+        session_id = cloud_security.require_auth(dict(handler.headers))
+        return session_id
+    except cloud_security.AuthenticationError as exc:
+        _error_response(handler, 401, "authentication required", origin=origin, exc=exc)
+        raise
+
+
+# ---------------------------------------------------------------------------
+# Request handler
+# ---------------------------------------------------------------------------
+
+class CloudAPIHandler(BaseHTTPRequestHandler):
+    """Single-threaded request handler; ThreadingHTTPServer creates one per connection."""
+
+    server_version = "MergeMind-CloudAPI/1.0"
+
+    def log_message(self, *args):
+        # Suppress default request logging to avoid leaking request details.
+        pass
+
+    # -- routing ----------------------------------------------------------
+
+    def do_OPTIONS(self):
+        origin = self.headers.get("Origin", "")
+        allowed = cloud_security.cors_origin(origin)
+        self.send_response(204)
+        if allowed:
+            self.send_header("Access-Control-Allow-Origin", allowed)
+            self.send_header("Access-Control-Allow-Headers", "X-API-Key, Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        origin = self.headers.get("Origin", "")
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+
+        if path == "/health":
+            self._handle_health(origin)
+            return
+        if path == "/capabilities":
+            self._handle_capabilities(origin)
+            return
+
+        # Investigation endpoints require auth.
+        try:
+            session_id = _require_auth(self)
+        except cloud_security.AuthenticationError:
+            return
+
+        if path == "/investigations":
+            self._handle_list_investigations(session_id, origin)
+            return
+
+        m = re.match(r"^/investigations/([A-Za-z0-9_-]{1,128})$", path)
+        if m:
+            self._handle_get_investigation(m.group(1), session_id, origin)
+            return
+
+        m = re.match(r"^/investigations/([A-Za-z0-9_-]{1,128})/findings$", path)
+        if m:
+            self._handle_get_findings(m.group(1), session_id, origin)
+            return
+
+        m = re.match(r"^/investigations/([A-Za-z0-9_-]{1,128})/evidence$", path)
+        if m:
+            self._handle_get_evidence(m.group(1), session_id, origin)
+            return
+
+        _json_response(self, 404, {"error": "not found"}, origin=origin)
+
+    def do_POST(self):
+        origin = self.headers.get("Origin", "")
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+
+        if path == "/investigations":
+            try:
+                session_id = _require_auth(self)
+            except cloud_security.AuthenticationError:
+                return
+            self._handle_create_investigation(session_id, origin)
+            return
+
+        _json_response(self, 404, {"error": "not found"}, origin=origin)
+
+    # -- endpoint handlers ------------------------------------------------
+
+    def _handle_health(self, origin: str):
+        # Health check includes storage availability (fail closed).
+        storage_ok = True
+        try:
+            storage()
+        except cloud_storage.StorageUnavailable:
+            storage_ok = False
+        _json_response(self, 200, {
+            "status": "ok" if storage_ok else "degraded",
+            "profile": profiles.profile(),
+            "version": "0.1.0-cloud-lite",
+            "storage": "ok" if storage_ok else "unavailable",
+        }, origin=origin)
+
+    def _handle_capabilities(self, origin: str):
+        caps = profiles.capabilities()
+        _json_response(self, 200, {
+            "profile": caps.profile,
+            "docker": caps.docker,
+            "shell": caps.shell,
+            "untrusted_code_execution": caps.untrusted_code_execution,
+            "operator_dashboard": caps.operator_dashboard,
+            "produck_readonly": caps.produck_readonly,
+            "nvidia_reasoning": caps.nvidia_reasoning,
+            "osv_intelligence": caps.osv_intelligence,
+            "static_analysis": caps.static_analysis,
+            "risk_scoring": caps.risk_scoring,
+            "signed_evidence": caps.signed_evidence,
+            "public_api": caps.public_api,
+            "max_concurrent_investigations": cloud_security.CLOUD_MAX_CONCURRENT_INVESTIGATIONS,
+            "session_quota_per_day": cloud_security.CLOUD_SESSION_QUOTA_PER_DAY,
+            "global_daily_budget": cloud_security.CLOUD_GLOBAL_DAILY_BUDGET,
+        }, origin=origin)
+
+    def _handle_list_investigations(self, session_id: str, origin: str):
+        ids = cloud_investigation.list_all()
+        _json_response(self, 200, {"investigations": ids}, origin=origin)
+
+    def _handle_get_investigation(self, investigation_id: str, session_id: str, origin: str):
+        cloud_security.validate_investigation_id(investigation_id)
+        inv = cloud_investigation.get(investigation_id)
+        if inv is None:
+            _json_response(self, 404, {"error": "investigation not found"}, origin=origin)
+            return
+        _json_response(self, 200, inv.summary(), origin=origin)
+
+    def _handle_get_findings(self, investigation_id: str, session_id: str, origin: str):
+        cloud_security.validate_investigation_id(investigation_id)
+        inv = cloud_investigation.get(investigation_id)
+        if inv is None:
+            _json_response(self, 404, {"error": "investigation not found"}, origin=origin)
+            return
+        if inv.status != "completed":
+            _json_response(self, 409, {"error": "investigation not completed"}, origin=origin)
+            return
+        report = inv.report or {}
+        findings = []
+        security = report.get("security", {})
+        for advisory in security.get("advisories", []):
+            findings.append({
+                "id": advisory.get("id"),
+                "status": advisory.get("status"),
+                "package": advisory.get("package"),
+                "ecosystem": advisory.get("ecosystem"),
+                "severity": advisory.get("severity"),
+                "fixed_versions": advisory.get("fixed_versions", []),
+                "application_impact": advisory.get("application_impact"),
+            })
+        risk = report.get("risk", {})
+        readiness = report.get("readiness", {})
+        _json_response(self, 200, {
+            "investigation_id": investigation_id,
+            "risk_score": risk.get("score"),
+            "risk_level": risk.get("level"),
+            "readiness": readiness.get("status"),
+            "findings": findings,
+        }, origin=origin)
+
+    def _handle_get_evidence(self, investigation_id: str, session_id: str, origin: str):
+        cloud_security.validate_investigation_id(investigation_id)
+        inv = cloud_investigation.get(investigation_id)
+        if inv is None:
+            _json_response(self, 404, {"error": "investigation not found"}, origin=origin)
+            return
+        if inv.status != "completed":
+            _json_response(self, 409, {"error": "investigation not completed"}, origin=origin)
+            return
+        report = inv.report or {}
+        # Return a filtered public projection: no private paths, no credentials.
+        external = report.get("external_evidence", {})
+        security = report.get("security", {})
+        _json_response(self, 200, {
+            "investigation_id": investigation_id,
+            "mode": report.get("mode"),
+            "external_evidence": {
+                "status": external.get("status"),
+                "operations": [
+                    {"operation": o.get("operation"), "status": o.get("status"),
+                     "upstream_status": o.get("upstream_status")}
+                    for o in external.get("operations", [])
+                ],
+            },
+            "security": {
+                "status": security.get("status"),
+                "lookups": [
+                    {"evidence_id": l.get("evidence_id"), "operation": l.get("operation"),
+                     "package": l.get("package"), "version": l.get("version"),
+                     "status": l.get("status")}
+                    for l in security.get("lookups", [])
+                ],
+            },
+            "risk": report.get("risk", {}),
+            "readiness": report.get("readiness", {}),
+        }, origin=origin)
+
+    def _handle_create_investigation(self, session_id: str, origin: str):
+        # Rate limit
+        try:
+            cloud_security.check_rate_limit(_client_id(self))
+        except cloud_security.RateLimitError as exc:
+            _error_response(self, 429, "rate limit exceeded", origin=origin, exc=exc)
+            return
+
+        # Quota checks (fail closed if storage unavailable)
+        ttl_s = int(os.environ.get("MERGEMIND_QUOTA_TTL_S", "86400"))
+        try:
+            qm = cloud_security.quota_manager(storage())
+            # Atomic increments: fail closed if storage is unavailable
+            session_count = qm.consume_session(session_id, ttl_s)
+            global_count = qm.consume_global(ttl_s)
+            # Persist in-memory state for file-based backend (Upstash is atomic)
+            qm.persist_session(session_id)
+            qm.persist_global()
+        except cloud_storage.StorageUnavailable as exc:
+            _error_response(self, 503, "quota storage unavailable", origin=origin, exc=exc)
+            return
+        except cloud_security.QuotaError as exc:
+            _error_response(self, 429, str(exc), origin=origin, exc=exc)
+            return
+
+        # Parse request body
+        try:
+            body = _read_body(self)
+        except cloud_security.CloudSecurityError as exc:
+            _error_response(self, 413, "request body too large", origin=origin, exc=exc)
+            return
+
+        try:
+            data = json.loads(body) if body else {}
+        except (ValueError, json.JSONDecodeError):
+            _json_response(self, 400, {"error": "invalid JSON body"}, origin=origin)
+            return
+
+        if not isinstance(data, dict):
+            _json_response(self, 400, {"error": "request body must be a JSON object"}, origin=origin)
+            return
+
+        repo_slug = data.get("repo_slug", "octocat/Hello-World")
+        base = data.get("base")
+        head = data.get("head")
+
+        try:
+            cloud_security.validate_github_slug(repo_slug)
+        except cloud_security.CloudSecurityError as exc:
+            _json_response(self, 400, {"error": str(exc)}, origin=origin)
+            return
+
+        # Default to controlled fixture if base/head not provided.
+        if not base or not head:
+            base = cloud_investigation.CONTROLLED_BASE
+            head = cloud_investigation.CONTROLLED_HEAD
+
+        # Concurrency check
+        if cloud_investigation_profiles_active() >= _MAX_INVESTIGATION_THREADS:
+            _json_response(self, 429, {"error": "maximum concurrent investigations reached"}, origin=origin)
+            return
+
+        # Create and start investigation in a background thread.
+        inv = cloud_investigation.CloudInvestigation(
+            repo_slug=repo_slug, base=base, head=head,
+        )
+        cloud_investigation.register(inv)
+
+        def _run():
+            with _investigation_semaphore:
+                with _ACTIVE_THREADS_LOCK:
+                    _ACTIVE_THREADS[inv.investigation_id] = threading.current_thread()
+                try:
+                    inv.start()
+                finally:
+                    with _ACTIVE_THREADS_LOCK:
+                        _ACTIVE_THREADS.pop(inv.investigation_id, None)
+
+        thread = threading.Thread(target=_run, daemon=True, name=f"cloud-inv-{inv.investigation_id[:8]}")
+        thread.start()
+
+        _json_response(self, 202, {
+            "investigation_id": inv.investigation_id,
+            "status": "accepted",
+            "message": "investigation started",
+            "session_quota_remaining": max(0, cloud_security.CLOUD_SESSION_QUOTA_PER_DAY - session_count),
+            "global_quota_remaining": max(0, cloud_security.CLOUD_GLOBAL_DAILY_BUDGET - global_count),
+        }, origin=origin)
+
+
+def cloud_investigation_profiles_active() -> int:
+    with _ACTIVE_THREADS_LOCK:
+        return len(_ACTIVE_THREADS)
+
+
+# ---------------------------------------------------------------------------
+# Server
+# ---------------------------------------------------------------------------
+
+def serve(host: str = API_HOST, port: int = API_PORT):
+    """Start the cloud API server. Requires CLOUD_LITE profile."""
+    profiles.require_cloud_lite()
+
+    # Verify storage is available before accepting traffic (fail closed).
+    try:
+        storage()
+    except cloud_storage.StorageUnavailable as exc:
+        print(f"cloud API: storage unavailable, refusing to start: {exc}")
+        raise
+
+    server = ThreadingHTTPServer((host, port), CloudAPIHandler)
+    print(f"cloud API: http://{host}:{port} (profile={profiles.profile()})", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return server
