@@ -723,7 +723,7 @@ function investigate() {
       h("div", "toolbar", h("strong", "Investigation ID:"), investigationId, h("strong", "Status:"), statusBadge),
       h("div", "toolbar", h("strong", "Risk Score:"), riskScore, h("strong", "Level:"), riskLevel, h("strong", "Readiness:"), readiness),
       h("strong", "Findings:"), findingsList,
-      h("strong", "Evidence:"), evidenceLinks)));
+      h("strong", "Evidence:"), evidenceLinks));
   body.append(resultsPanel);
 
   return body;
