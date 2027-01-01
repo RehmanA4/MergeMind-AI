@@ -9,8 +9,8 @@ MERGEMIND_RATE_LIMIT_BURST = "5"
 MERGEMIND_MAX_REQUEST_BYTES = "65536"
 MERGEMIND_REDIS_PREFIX = "mergemind:v1:"
 
-[secrets]
-MERGEMIND_RENDER_URL = ""
-MERGEMIND_CLOUD_API_KEY = ""
-MERGEMIND_UPSTASH_REST_URL = ""
-MERGEMIND_UPSTASH_REST_TOKEN = ""
+# Secrets are NOT configured in wrangler.toml. Set them via CLI:
+#   wrangler secret put MERGEMIND_RENDER_URL
+#   wrangler secret put MERGEMIND_CLOUD_API_KEY
+#   wrangler secret put MERGEMIND_UPSTASH_REST_URL
+#   wrangler secret put MERGEMIND_UPSTASH_REST_TOKEN
