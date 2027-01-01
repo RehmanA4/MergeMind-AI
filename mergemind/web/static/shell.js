@@ -22,6 +22,7 @@ const shapes = {
   file: "M6 3h8l4 4v14H6z m8 0v5h4M9 12h6m-6 4h6",
   download: "M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4",
   stop: "M7 7h10v10H7z",
+  investigate: "M9 19v-6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2z M9 12l2 2 4-4",
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
   fit: "M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5",
@@ -34,7 +35,7 @@ export const pages = {
   "/issue-triage": ["Issue triage", "issue"], "/blast-radius": ["Blast radius", "graph"],
   "/activity": ["Agent activity", "activity"], "/evidence": ["Evidence", "evidence"],
   "/integrations": ["Integrations", "integration"], "/settings": ["Settings", "settings"],
-  "/walkthrough": ["Walkthrough", "demo"],
+  "/walkthrough": ["Walkthrough", "demo"], "/investigate": ["Live Investigation", "investigate"],
 };
 
 export function icon(name, size = 18) {
@@ -74,6 +75,7 @@ export const recorded = !!document.querySelector('meta[name="mergemind-recorded"
 const pathname = location.pathname.replace(/\/$/, "").replace(/\.html$/, "");
 export const route = pathname === "/index" || !pathname ? "/" : pathname;
 const token = document.querySelector('meta[name="prowl-token"]')?.content;
+const cloudApiKey = document.querySelector('meta[name="mergemind-api-key"]')?.content || localStorage.getItem("mm-api-key") || "";
 function recordedPath(path) {
   const url = new URL(path, location.origin);
   const files = { "/api/state": "state", "/api/produck/status": "integrations", "/api/blast-radius/options": "investigations" };
@@ -92,7 +94,14 @@ export async function api(path, { data, signal } = {}) {
     if (!response.ok) throw new Error("Recorded evidence is unavailable.");
     return response.json();
   }
-  const headers = { Accept: "application/json", "X-Prowl-Token": token || "" };
+  const headers = { Accept: "application/json" };
+  // Use X-API-Key for cloud API authentication when a key is configured;
+  // otherwise fall back to X-Prowl-Token for local operator dashboard.
+  if (cloudApiKey) {
+    headers["X-API-Key"] = cloudApiKey;
+  } else if (token) {
+    headers["X-Prowl-Token"] = token;
+  }
   if (data !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(path, { method: data !== undefined ? "POST" : "GET", headers,
     body: data !== undefined ? JSON.stringify(data) : undefined, signal, cache: "no-store" });

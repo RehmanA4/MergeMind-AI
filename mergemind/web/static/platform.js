@@ -581,6 +581,153 @@ function integrations() {
   return body;
 }
 
+function investigate() {
+  const body = h("div", "stack");
+  const message = h("p", "inline-message"); message.setAttribute("role", "status");
+  let busy = false;
+
+  if (recorded) {
+    body.append(panel("Live Investigation", "Live investigations are available in the full local application. Explore the recorded investigation below.",
+      h("div", "pad stack", h("p", "The recorded demonstration shows a controlled dependency downgrade from requests 2.32.5 to 2.19.1. Live provider calls (Produck, OSV, NVIDIA) require the full local application with configured credentials."))));
+    return body;
+  }
+
+  const repoInput = h("input", ""); repoInput.type = "text"; repoInput.placeholder = "owner/repo (e.g. octocat/Hello-World)";
+  repoInput.maxLength = 200;
+  repoInput.value = "octocat/Hello-World";
+  const baseInput = h("input", ""); baseInput.type = "text"; baseInput.placeholder = "Base commit SHA (optional)";
+  baseInput.maxLength = 40;
+  const headInput = h("input", ""); headInput.type = "text"; headInput.placeholder = "Head commit SHA (optional)";
+  headInput.maxLength = 40;
+  const createBtn = button("Start Investigation", "plus", async () => {
+    if (busy) return;
+    const repo = repoInput.value.trim();
+    if (!repo) { message.textContent = "Enter a repository slug."; return; }
+    busy = true; createBtn.disabled = true; message.dataset.error = "false";
+    message.textContent = "Starting investigation…";
+    try {
+      const result = await api("/api/investigations", { data: { repo_slug: repo, base: baseInput.value.trim() || undefined, head: headInput.value.trim() || undefined } });
+      message.textContent = `Investigation started: ${result.investigation_id}`;
+      loadInvestigation(result.investigation_id);
+    } catch (error) { message.textContent = error.message; message.dataset.error = "true"; }
+    finally { busy = false; createBtn.disabled = false; }
+  }, "button button-primary");
+
+  const investigationId = h("span", "", "");
+  const statusBadge = h("span", "", "");
+  const riskScore = h("span", "", "");
+  const riskLevel = h("span", "", "");
+  const readiness = h("span", "", "");
+  const findingsList = h("ul", "item-list");
+  const evidenceLinks = h("div", "toolbar");
+  const pollInterval = h("span", "", "");
+
+  let pollTimer = null;
+
+  function loadInvestigation(id) {
+    investigationId.textContent = id;
+    message.textContent = "Loading investigation…";
+    clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      try {
+        const detail = await api(`/api/investigations/${id}`);
+        statusBadge.textContent = detail.status || "unknown";
+        statusBadge.dataset.status = detail.status;
+        if (detail.status === "completed") {
+          clearInterval(pollTimer);
+          loadFindings(id);
+          loadEvidence(id);
+          message.textContent = "Investigation completed.";
+        } else if (detail.status === "failed") {
+          clearInterval(pollTimer);
+          message.textContent = `Investigation failed: ${detail.error || "unknown error"}`;
+        } else {
+          message.textContent = `Investigation ${detail.status}…`;
+        }
+      } catch (error) {
+        clearInterval(pollTimer);
+        message.textContent = error.message;
+      }
+    }, 3000);
+    // Initial load
+    api(`/api/investigations/${id}`).then(detail => {
+      statusBadge.textContent = detail.status || "unknown";
+      if (detail.status === "completed") {
+        clearInterval(pollTimer);
+        loadFindings(id);
+        loadEvidence(id);
+      }
+    }).catch(() => {});
+  }
+
+  function loadFindings(id) {
+    api(`/api/investigations/${id}/findings`).then(f => {
+      riskScore.textContent = f.risk_score ?? "—";
+      riskLevel.textContent = f.risk_level ?? "—";
+      readiness.textContent = f.readiness ?? "—";
+      findingsList.replaceChildren(...f.findings.map(finding => h("li", "record",
+        h("div", "toolbar", tag(f.severity, f.severity === "high" ? "error" : f.severity === "medium" ? "warn" : "ok"),
+          h("code", "", [finding.path, finding.line].filter(Boolean).join(":"))),
+        h("p", "", finding.body || "Finding recorded"))));
+    }).catch(error => {
+      message.textContent = `Failed to load findings: ${error.message}`;
+    });
+  }
+
+  function loadEvidence(id) {
+    api(`/api/investigations/${id}/evidence`).then(ev => {
+      evidenceLinks.replaceChildren();
+      const download = button("Download evidence JSON", "download", async () => {
+        try {
+          const result = await api(`/api/investigations/${id}/evidence`);
+          const blob = new Blob([JSON.stringify(result, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = link(url, `evidence-${id}.json`, "download", "button button-subtle");
+          a.download = `evidence-${id}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch (error) { message.textContent = error.message; }
+      });
+      evidenceLinks.append(download);
+
+      // Show external evidence
+      const ext = ev.external_evidence || {};
+      if (ext.operations && ext.operations.length) {
+        const ops = h("ul", "item-list", ...ext.operations.map(op => h("li", "record",
+          h("div", "toolbar", tag(op.status, op.status === "verified" ? "ok" : "warn"),
+            h("code", "", op.operation)),
+          h("p", "", `Upstream HTTP ${op.upstream_status || "—"}`))));
+      }
+    }).catch(error => {
+      message.textContent = `Failed to load evidence: ${error.message}`;
+    });
+  }
+
+  function tag(text, tone) {
+    const out = h("span", "tag", text);
+    if (tone) out.dataset.tone = tone;
+    return out;
+  }
+
+  body.append(panel("Create Investigation",
+    "Start a new Blast Radius investigation against a public repository. The investigation performs static dependency analysis, Produck read-only lookups, OSV vulnerability checks, and NVIDIA Nemotron reasoning.",
+    h("div", "pad stack",
+      h("div", "toolbar", h("label", "", "Repository"), repoInput),
+      h("div", "toolbar", h("label", "", "Base SHA (optional)"), baseInput),
+      h("div", "toolbar", h("label", "", "Head SHA (optional)"), headInput),
+      h("div", "toolbar", createBtn)),
+    message));
+
+  const resultsPanel = panel("Investigation Results",
+    h("div", "pad stack",
+      h("div", "toolbar", h("strong", "Investigation ID:"), investigationId, h("strong", "Status:"), statusBadge),
+      h("div", "toolbar", h("strong", "Risk Score:"), riskScore, h("strong", "Level:"), riskLevel, h("strong", "Readiness:"), readiness),
+      h("strong", "Findings:"), findingsList,
+      h("strong", "Evidence:"), evidenceLinks)));
+  body.append(resultsPanel);
+
+  return body;
+}
 function settings() {
   const body = h("div", "stack");
   const message = h("p", "inline-message"); message.setAttribute("role", "status");
@@ -596,6 +743,32 @@ function settings() {
   const credits = link("https://github.com/TushxrTxndon/prOwl", "Upstream prOwl repository", "arrow", "text-link");
   body.append(settingsContent, panel("About this workspace", "MergeMind AI incorporates prOwl under the MIT license. Agentware Trap Pack fixtures retain their CC BY 4.0 attribution.",
     h("div", "pad toolbar", credits, link("/Inter-OFL.txt", "Inter font license", "file", "text-link"))));
+
+  // API key configuration for cloud API access
+  const apiKeyInput = h("input", ""); apiKeyInput.type = "password"; apiKeyInput.placeholder = "Enter cloud API key";
+  apiKeyInput.maxLength = 200;
+  const saveKey = button("Save API key", "check", () => {
+    const key = apiKeyInput.value.trim();
+    if (!key) { message.textContent = "Enter an API key."; return; }
+    try { localStorage.setItem("mm-api-key", key); } catch { message.textContent = "Local storage unavailable."; return; }
+    location.reload();
+  }, "button button-primary");
+  const clearKey = button("Clear API key", "stop", () => {
+    try { localStorage.removeItem("mm-api-key"); } catch {}
+    apiKeyInput.value = "";
+    location.reload();
+  }, "button button-danger");
+  const hasKey = !!localStorage.getItem("mm-api-key");
+  const keyPanel = panel("Cloud API authentication",
+    recorded ? "API key configuration is available in the full local application." :
+      "Enter the cloud API key to authenticate with the Render backend. The key is stored in browser localStorage only and is never transmitted to any third party.",
+    h("div", "pad stack",
+      h("div", "toolbar", apiKeyInput, hasKey ? clearKey : saveKey),
+      hasKey ? h("p", "inline-message", "API key is configured. Reload the page to apply changes.") :
+        h("p", "inline-message", "No API key configured. Investigation creation and other authenticated endpoints will be unavailable.")
+    ));
+  body.append(keyPanel);
+
   async function control(path) {
     if (busy) return;
     busy = true; update(); message.dataset.error = "false";
@@ -635,6 +808,7 @@ function initialize() {
   else if (route === "/settings") content.replaceChildren(settings());
   else if (route === "/activity") content.replaceChildren(h("div", "stack", runBrowser(), signals()));
   else if (route === "/issue-triage") content.replaceChildren(h("div", "stack", issueForm(), runBrowser("issue")));
+  else if (route === "/investigate") content.replaceChildren(investigate());
   else content.replaceChildren(runBrowser(route === "/pull-requests" ? "pull_request" : route === "/ci-repair" ? "ci_failure" : null));
 }
 let lastSummary = "";
