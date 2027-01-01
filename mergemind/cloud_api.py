@@ -249,6 +249,7 @@ class CloudAPIHandler(BaseHTTPRequestHandler):
             "static_analysis": caps.static_analysis,
             "risk_scoring": caps.risk_scoring,
             "signed_evidence": caps.signed_evidence,
+            "session_owned_reports": caps.profile == "CLOUD_LITE",
             "public_api": caps.public_api,
             "max_concurrent_investigations": cloud_security.CLOUD_MAX_CONCURRENT_INVESTIGATIONS,
             "session_quota_per_day": cloud_security.CLOUD_SESSION_QUOTA_PER_DAY,
@@ -256,12 +257,12 @@ class CloudAPIHandler(BaseHTTPRequestHandler):
         }, origin=origin)
 
     def _handle_list_investigations(self, session_id: str, origin: str):
-        ids = cloud_investigation.list_all()
+        ids = cloud_investigation.list_all(session_id)
         _json_response(self, 200, {"investigations": ids}, origin=origin)
 
     def _handle_get_investigation(self, investigation_id: str, session_id: str, origin: str):
         cloud_security.validate_investigation_id(investigation_id)
-        inv = cloud_investigation.get(investigation_id)
+        inv = cloud_investigation.get_owned(investigation_id, session_id)
         if inv is None:
             _json_response(self, 404, {"error": "investigation not found"}, origin=origin)
             return
@@ -269,7 +270,7 @@ class CloudAPIHandler(BaseHTTPRequestHandler):
 
     def _handle_get_findings(self, investigation_id: str, session_id: str, origin: str):
         cloud_security.validate_investigation_id(investigation_id)
-        inv = cloud_investigation.get(investigation_id)
+        inv = cloud_investigation.get_owned(investigation_id, session_id)
         if inv is None:
             _json_response(self, 404, {"error": "investigation not found"}, origin=origin)
             return
@@ -301,7 +302,7 @@ class CloudAPIHandler(BaseHTTPRequestHandler):
 
     def _handle_get_evidence(self, investigation_id: str, session_id: str, origin: str):
         cloud_security.validate_investigation_id(investigation_id)
-        inv = cloud_investigation.get(investigation_id)
+        inv = cloud_investigation.get_owned(investigation_id, session_id)
         if inv is None:
             _json_response(self, 404, {"error": "investigation not found"}, origin=origin)
             return
@@ -312,7 +313,8 @@ class CloudAPIHandler(BaseHTTPRequestHandler):
         # Return a filtered public projection: no private paths, no credentials.
         external = report.get("external_evidence", {})
         security = report.get("security", {})
-        _json_response(self, 200, {
+        model = report.get("model_reasoning", {})
+        evidence = {
             "investigation_id": investigation_id,
             "mode": report.get("mode"),
             "external_evidence": {
@@ -334,7 +336,11 @@ class CloudAPIHandler(BaseHTTPRequestHandler):
             },
             "risk": report.get("risk", {}),
             "readiness": report.get("readiness", {}),
-        }, origin=origin)
+            "model_reasoning": {key: model[key] for key in ("status", "http_status", "served_model", "findings")
+                                if key in model},
+        }
+        payload = json.dumps(evidence, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+        _json_response(self, 200, {**evidence, "signed_export": cloud_security.sign_evidence(payload)}, origin=origin)
 
     def _handle_create_investigation(self, session_id: str, origin: str):
         # Rate limit
@@ -400,7 +406,7 @@ class CloudAPIHandler(BaseHTTPRequestHandler):
 
         # Create and start investigation in a background thread.
         inv = cloud_investigation.CloudInvestigation(
-            repo_slug=repo_slug, base=base, head=head,
+            repo_slug=repo_slug, base=base, head=head, owner_session=session_id,
         )
         cloud_investigation.register(inv)
 

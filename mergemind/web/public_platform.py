@@ -105,7 +105,7 @@ def _integrations(live):
     }}
 
 
-def build(output: Path, local_id: str, live_id: str, signed_assets: Path) -> None:
+def build(output: Path, local_id: str, live_id: str, signed_assets: Path, *, cloud: bool = False) -> None:
     local, live = [json.loads(investigator.export(identifier)) for identifier in (local_id, live_id)]
     if (local["mode"], live["mode"]) != ("local", "live") or any(local[key] != live[key] for key in ("base", "head")):
         raise ValueError("Use the matching signed local and live assessments of the controlled fixture.")
@@ -119,11 +119,14 @@ def build(output: Path, local_id: str, live_id: str, signed_assets: Path) -> Non
     assets = PAGES["/"].parent
     for name in WEB_ASSETS.keys() - {"monitor.js"} | {"public-platform.css"}:
         shutil.copyfile(assets / name, output / name)
-    for route, source in PAGES.items():
+    pages = {**PAGES, "/investigate": PAGES["/"]} if cloud else PAGES
+    for route, source in pages.items():
         if route == "/index.html":
             continue
         html = source.read_text(encoding="utf-8")
         marker = '<meta name="mergemind-recorded" content="1"><link rel="stylesheet" href="/public-platform.css">'
+        if cloud:
+            marker += '<meta name="mergemind-cloud" content="1">'
         if route == "/walkthrough":
             marker += '<meta name="prowl-static" content="1">'
         html = html.replace("</head>", marker + "\n</head>", 1)
@@ -167,9 +170,10 @@ def main():
     parser.add_argument("--local-id", required=True)
     parser.add_argument("--live-id", required=True)
     parser.add_argument("--signed-assets", required=True, type=Path)
+    parser.add_argument("--cloud", action="store_true", help="Include the Cloud Lite investigation workspace.")
     args = parser.parse_args()
     load_env()
-    build(args.output, args.local_id, args.live_id, args.signed_assets)
+    build(args.output, args.local_id, args.live_id, args.signed_assets, cloud=args.cloud)
 
 
 if __name__ == "__main__":

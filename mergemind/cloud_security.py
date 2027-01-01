@@ -105,6 +105,13 @@ def _derive_key_material() -> bytes:
 
 _KEY_MATERIAL = _derive_key_material()
 
+def sign_evidence(payload: str) -> dict:
+    """Sign the precise public projection, separately from session tokens."""
+    body = payload.encode("utf-8")
+    signature = hmac.new(_KEY_MATERIAL, b"mergemind-evidence-v1\0" + body, hashlib.sha256).hexdigest()
+    return {"scheme": "HMAC-SHA256", "sha256": hashlib.sha256(body).hexdigest(),
+            "signature": signature, "payload": payload}
+
 
 def make_api_token(session_id: str) -> str:
     """Create an HMAC-signed bearer token for a session."""
@@ -153,12 +160,6 @@ def require_auth(headers: dict) -> str:
                 break
     if not raw:
         raise AuthenticationError("invalid or missing API key")
-    session_id = verify_api_token(raw)
-    if session_id is None:
-        raise AuthenticationError("invalid or missing API key")
-    return session_id
-    if raw.lower().startswith("bearer "):
-        raw = raw[7:].strip()
     session_id = verify_api_token(raw)
     if session_id is None:
         raise AuthenticationError("invalid or missing API key")

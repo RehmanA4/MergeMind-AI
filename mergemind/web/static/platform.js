@@ -1,5 +1,5 @@
 import { api, button, context, h, icon, link, mountShell, pages, refresh, route, selectedRepo, setRepository,
-  state, titleFor, recorded } from "./shell.js";
+  state, titleFor, recorded, cloud, cloudApi } from "./shell.js";
 
 const $ = (id) => document.getElementById(id);
 const content = $("page-content");
@@ -13,6 +13,7 @@ const headings = {
   "/issue-triage": ["Issue triage", "Hand an issue to the agent and inspect the resulting investigation."],
   "/activity": ["Agent activity", "Follow agent executions, queued work, and watcher signals."],
   "/evidence": ["Evidence explorer", "Inspect run artifacts and verify signed audit records."],
+  "/investigate": ["Live Investigation", "Run the controlled dependency downgrade on the hosted Cloud Lite service."],
   "/integrations": ["Integrations", "Inspect hosted Produck provider discovery and connection status."],
   "/settings": ["Settings", "Control agent execution and inspect workspace configuration."],
 };
@@ -582,151 +583,71 @@ function integrations() {
 }
 
 function investigate() {
-  const body = h("div", "stack");
-  const message = h("p", "inline-message"); message.setAttribute("role", "status");
+  const message = h("p", "inline-message", "Checking the live service…");
+  message.setAttribute("role", "status");
+  const results = h("div", "stack");
+  let ready = false;
   let busy = false;
-
-  if (recorded) {
-    body.append(panel("Live Investigation", "Live investigations are available in the full local application. Explore the recorded investigation below.",
-      h("div", "pad stack", h("p", "The recorded demonstration shows a controlled dependency downgrade from requests 2.32.5 to 2.19.1. Live provider calls (Produck, OSV, NVIDIA) require the full local application with configured credentials."))));
-    return body;
-  }
-
-  const repoInput = h("input", ""); repoInput.type = "text"; repoInput.placeholder = "owner/repo (e.g. octocat/Hello-World)";
-  repoInput.maxLength = 200;
-  repoInput.value = "octocat/Hello-World";
-  const baseInput = h("input", ""); baseInput.type = "text"; baseInput.placeholder = "Base commit SHA (optional)";
-  baseInput.maxLength = 40;
-  const headInput = h("input", ""); headInput.type = "text"; headInput.placeholder = "Head commit SHA (optional)";
-  headInput.maxLength = 40;
-  const createBtn = button("Start Investigation", "plus", async () => {
-    if (busy) return;
-    const repo = repoInput.value.trim();
-    if (!repo) { message.textContent = "Enter a repository slug."; return; }
-    busy = true; createBtn.disabled = true; message.dataset.error = "false";
-    message.textContent = "Starting investigation…";
+  const start = button("Run live investigation", "plus", async () => {
+    if (!ready || busy) return;
+    busy = true;
+    start.disabled = true;
+    results.replaceChildren();
+    message.textContent = "Starting the live investigation…";
     try {
-      const result = await api("/api/investigations", { data: { repo_slug: repo, base: baseInput.value.trim() || undefined, head: headInput.value.trim() || undefined } });
-      message.textContent = `Investigation started: ${result.investigation_id}`;
-      loadInvestigation(result.investigation_id);
-    } catch (error) { message.textContent = error.message; message.dataset.error = "true"; }
-    finally { busy = false; createBtn.disabled = false; }
-  }, "button button-primary");
-
-  const investigationId = h("span", "", "");
-  const statusBadge = h("span", "", "");
-  const riskScore = h("span", "", "");
-  const riskLevel = h("span", "", "");
-  const readiness = h("span", "", "");
-  const findingsList = h("ul", "item-list");
-  const evidenceLinks = h("div", "toolbar");
-  const pollInterval = h("span", "", "");
-
-  let pollTimer = null;
-
-  function loadInvestigation(id) {
-    investigationId.textContent = id;
-    message.textContent = "Loading investigation…";
-    clearInterval(pollTimer);
-    pollTimer = setInterval(async () => {
-      try {
-        const detail = await api(`/api/investigations/${id}`);
-        statusBadge.textContent = detail.status || "unknown";
-        statusBadge.dataset.status = detail.status;
-        if (detail.status === "completed") {
-          clearInterval(pollTimer);
-          loadFindings(id);
-          loadEvidence(id);
-          message.textContent = "Investigation completed.";
-        } else if (detail.status === "failed") {
-          clearInterval(pollTimer);
-          message.textContent = `Investigation failed: ${detail.error || "unknown error"}`;
-        } else {
-          message.textContent = `Investigation ${detail.status}…`;
+      const accepted = await cloudApi("/api/investigations", {create:true});
+      const id = accepted.investigation_id;
+      if (!/^blast-[a-f0-9]{32}$/.test(id || "")) throw new Error("Invalid investigation receipt.");
+      const scope = "/api/investigations/" + id;
+      let done = false;
+      for (let attempt = 0; attempt < 42; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        const snapshot = await cloudApi(scope);
+        message.textContent = "Investigation " + human(snapshot.status).toLowerCase() + " · " + id;
+        if (snapshot.status === "failed") throw new Error(snapshot.error || "The investigation could not complete.");
+        if (snapshot.status === "completed") {
+          const findings = await cloudApi(scope + "/findings");
+          const evidence = await cloudApi(scope + "/evidence");
+          const score = typeof findings.risk_score === "number" ? `${findings.risk_score}/100` : "Not available";
+          const downloadButton = button("Download signed evidence", "download", () => {
+            download(`${id}-evidence.json`, JSON.stringify(evidence.signed_export,null,2), "application/json");
+          }, "button button-subtle");
+          downloadButton.disabled = !evidence.signed_export?.signature;
+          const operations = (evidence.external_evidence?.operations || []).map(row =>
+            h("li", "record", row.operation, " · ", human(row.status),
+              row.upstream_status ? ` · HTTP ${row.upstream_status}` : ""));
+          const model = evidence.model_reasoning;
+          results.replaceChildren(
+            panel("Live assessment", "Calculated from the current signed investigation.",
+              h("div", "pad stack",
+                rows([["Risk", score], ["Merge readiness", human(findings.readiness)],
+                      ["External coverage", human(evidence.external_evidence?.status)],
+                      ["NVIDIA output", human(model?.status || "not_requested")]]),
+                h("h3", "", "Vulnerability findings"),
+                findings.findings?.length ? h("ul", "item-list", findings.findings.map(item =>
+                  h("li", "record", item.id, " · ", item.package, " · ", human(item.status))))
+                  : h("p", "muted", "No advisory was recorded. Missing evidence does not establish safety."),
+                h("h3", "", "Provider operations"), h("ul", "item-list", operations), downloadButton)));
+          done = true;
+          break;
         }
-      } catch (error) {
-        clearInterval(pollTimer);
-        message.textContent = error.message;
       }
-    }, 3000);
-    // Initial load
-    api(`/api/investigations/${id}`).then(detail => {
-      statusBadge.textContent = detail.status || "unknown";
-      if (detail.status === "completed") {
-        clearInterval(pollTimer);
-        loadFindings(id);
-        loadEvidence(id);
-      }
-    }).catch(() => {});
-  }
-
-  function loadFindings(id) {
-    api(`/api/investigations/${id}/findings`).then(f => {
-      riskScore.textContent = f.risk_score ?? "—";
-      riskLevel.textContent = f.risk_level ?? "—";
-      readiness.textContent = f.readiness ?? "—";
-      findingsList.replaceChildren(...f.findings.map(finding => h("li", "record",
-        h("div", "toolbar", tag(f.severity, f.severity === "high" ? "error" : f.severity === "medium" ? "warn" : "ok"),
-          h("code", "", [finding.path, finding.line].filter(Boolean).join(":"))),
-        h("p", "", finding.body || "Finding recorded"))));
-    }).catch(error => {
-      message.textContent = `Failed to load findings: ${error.message}`;
-    });
-  }
-
-  function loadEvidence(id) {
-    api(`/api/investigations/${id}/evidence`).then(ev => {
-      evidenceLinks.replaceChildren();
-      const download = button("Download evidence JSON", "download", async () => {
-        try {
-          const result = await api(`/api/investigations/${id}/evidence`);
-          const blob = new Blob([JSON.stringify(result, null, 2)], { type: "application/json" });
-          const url = URL.createObjectURL(blob);
-          const a = link(url, `evidence-${id}.json`, "download", "button button-subtle");
-          a.download = `evidence-${id}.json`;
-          a.click();
-          URL.revokeObjectURL(url);
-        } catch (error) { message.textContent = error.message; }
-      });
-      evidenceLinks.append(download);
-
-      // Show external evidence
-      const ext = ev.external_evidence || {};
-      if (ext.operations && ext.operations.length) {
-        const ops = h("ul", "item-list", ...ext.operations.map(op => h("li", "record",
-          h("div", "toolbar", tag(op.status, op.status === "verified" ? "ok" : "warn"),
-            h("code", "", op.operation)),
-          h("p", "", `Upstream HTTP ${op.upstream_status || "—"}`))));
-      }
-    }).catch(error => {
-      message.textContent = `Failed to load evidence: ${error.message}`;
-    });
-  }
-
-  function tag(text, tone) {
-    const out = h("span", "tag", text);
-    if (tone) out.dataset.tone = tone;
-    return out;
-  }
-
-  body.append(panel("Create Investigation",
-    "Start a new Blast Radius investigation against a public repository. The investigation performs static dependency analysis, Produck read-only lookups, OSV vulnerability checks, and NVIDIA Nemotron reasoning.",
-    h("div", "pad stack",
-      h("div", "toolbar", h("label", "", "Repository"), repoInput),
-      h("div", "toolbar", h("label", "", "Base SHA (optional)"), baseInput),
-      h("div", "toolbar", h("label", "", "Head SHA (optional)"), headInput),
-      h("div", "toolbar", createBtn)),
-    message));
-
-  const resultsPanel = panel("Investigation Results",
-    h("div", "pad stack",
-      h("div", "toolbar", h("strong", "Investigation ID:"), investigationId, h("strong", "Status:"), statusBadge),
-      h("div", "toolbar", h("strong", "Risk Score:"), riskScore, h("strong", "Level:"), riskLevel, h("strong", "Readiness:"), readiness),
-      h("strong", "Findings:"), findingsList,
-      h("strong", "Evidence:"), evidenceLinks));
-  body.append(resultsPanel);
-
-  return body;
+      if (!done) throw new Error("The result did not arrive in the browser’s polling window.");
+    } catch (error) { message.textContent = error.message; }
+    finally { busy = false; start.disabled = !ready; }
+  }, "button button-primary");
+  start.disabled = true;
+  cloudApi("/api/capabilities").then(value => {
+    ready = value.live_investigation_ready === true;
+    start.disabled = !ready;
+    message.textContent = ready ? "Cloud Lite is ready. Report access stays in this browser session."
+      : "The live backend is unavailable. The eleven recorded workspaces remain available.";
+  }).catch(() => { message.textContent = "The live backend is unavailable. The recorded workspaces remain available."; });
+  return h("div", "stack",
+    panel("Controlled dependency downgrade",
+      "Compare pinned synthetic snapshots of requests 2.32.5 → 2.19.1. GitHub adds public repository context.",
+      h("div", "pad stack", h("p", "muted", "Cloud Lite uses read-only provider calls. Docker, shell execution and private operator controls are disabled."), start, message)),
+    results);
 }
 function settings() {
   const body = h("div", "stack");
@@ -783,7 +704,7 @@ function initialize() {
   else if (route === "/settings") content.replaceChildren(settings());
   else if (route === "/activity") content.replaceChildren(h("div", "stack", runBrowser(), signals()));
   else if (route === "/issue-triage") content.replaceChildren(h("div", "stack", issueForm(), runBrowser("issue")));
-  else if (route === "/investigate") content.replaceChildren(investigate());
+  else if (cloud && route === "/investigate") content.replaceChildren(investigate());
   else content.replaceChildren(runBrowser(route === "/pull-requests" ? "pull_request" : route === "/ci-repair" ? "ci_failure" : null));
 }
 let lastSummary = "";

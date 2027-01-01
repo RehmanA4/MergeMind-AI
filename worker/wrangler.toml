@@ -1,5 +1,6 @@
 name = "calm-mode-99b7"
 main = "src/index.js"
+keep_vars = true
 compatibility_date = "2026-12-31"
 
 [vars]
@@ -10,9 +11,10 @@ MERGEMIND_MAX_REQUEST_BYTES = "65536"
 MERGEMIND_REDIS_PREFIX = "mergemind:v1:"
 
 [assets]
-directory = "../mergemind/web/static"
+directory = "../.local/recovery/candidate-assets"
 binding = "ASSETS"
-not_found_handling = "single-page-application"
+html_handling = "drop-trailing-slash"
+not_found_handling = "none"
 run_worker_first = ["/api/*"]
 
 [observability]

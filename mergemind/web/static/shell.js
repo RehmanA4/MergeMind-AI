@@ -72,6 +72,7 @@ export function link(url, label, graphic, cls = "") {
 }
 
 export const recorded = !!document.querySelector('meta[name="mergemind-recorded"]');
+export const cloud = recorded && !!document.querySelector('meta[name="mergemind-cloud"]');
 const pathname = location.pathname.replace(/\/$/, "").replace(/\.html$/, "");
 export const route = pathname === "/index" || !pathname ? "/" : pathname;
 const token = document.querySelector('meta[name="prowl-token"]')?.content;
@@ -101,6 +102,15 @@ export async function api(path, { data, signal } = {}) {
   if (res.ok) return res.json();
   const error = await res.json().catch(() => ({}));
   throw new Error(error.error || `Request failed (HTTP ${res.status}).`);
+}
+
+export async function cloudApi(path, {create = false, signal} = {}) {
+  if (!cloud || !/^\/api\/(?:capabilities|investigations(?:\/blast-[a-f0-9]{32}(?:\/(?:findings|evidence))?)?)$/.test(path)
+      || (create && path !== "/api/investigations")) throw new Error("Live investigation is unavailable.");
+  const response = await fetch(path, {method:create ? "POST" : "GET", credentials:"same-origin", cache:"no-store", signal});
+  const value = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(value.error || "Live investigation is unavailable.");
+  return value;
 }
 
 export const context = new EventTarget();
@@ -146,7 +156,7 @@ export function mountShell() {
   document.body.classList.add("app-ui");
   const groups = [
     ["Workspace", ["/", "/repositories", "/pull-requests", "/ci-repair", "/issue-triage"]],
-    ["Intelligence", ["/blast-radius", "/activity", "/evidence"]],
+    ["Intelligence", ["/blast-radius", ...(cloud ? ["/investigate"] : []), "/activity", "/evidence"]],
     ["Administration", ["/integrations", "/settings", "/walkthrough"]],
   ];
   const mark = h("img", "brand-mark");
@@ -243,7 +253,8 @@ export function mountShell() {
     }
     chooser.value = selectedRepo;
     status.dataset.status = state.killed ? "stop" : state.watcher?.alive ? "ok" : "offline";
-    status.lastElementChild.textContent = recorded ? "Recorded demo" : state.killed ? "Paused" : state.watcher?.alive ? "Watcher online" : "Watcher offline";
+    status.lastElementChild.textContent = cloud && route === "/investigate" ? "Cloud Lite" :
+      recorded ? "Recorded demo" : state.killed ? "Paused" : state.watcher?.alive ? "Watcher online" : "Watcher offline";
     const action = state.killed ? "Resume agent" : "Stop agent";
     stopToggle.title = recorded ? "Stop and Resume are available in the full local application." : action;
     stopToggle.setAttribute("aria-label", action);

@@ -22,6 +22,7 @@ from typing import Optional
 
 from mergemind import blast_demo, investigator, trace, profiles
 from mergemind.produck.client import Client
+from mergemind.tools import scrubbed_env
 
 
 class CloudInvestigationError(RuntimeError):
@@ -38,7 +39,7 @@ class CloudInvestigation:
     """A single bounded investigation run in CLOUD_LITE mode."""
 
     def __init__(self, repo_slug: str, base: str, head: str,
-                 client: Optional[Client] = None, run_epoch: Optional[int] = None):
+                 client: Optional[Client] = None, run_epoch: Optional[int] = None, *, owner_session: str | None = None):
         profiles.require_cloud_lite()
         self.investigation_id = "blast-" + uuid.uuid4().hex
         self.repo_slug = repo_slug
@@ -52,6 +53,7 @@ class CloudInvestigation:
         self.started = time.monotonic()
         self.status = "pending"
         self.error: Optional[str] = None
+        self.owner_session = owner_session
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -59,13 +61,12 @@ class CloudInvestigation:
         self.status = "running"
         trace.assert_live(self.run_epoch, "cloud investigation start")
 
-        self._prepare_repo()
-
         try:
+            self._prepare_repo()
             self._run_pipeline()
-        except Exception as exc:  # keep the investigation record even on failure
+        except Exception:  # keep the investigation record even on failure
             self.status = "failed"
-            self.error = str(exc)
+            self.error = "The investigation could not complete."
             trace.assert_live(self.run_epoch, "cloud investigation failure")
             raise
         finally:
@@ -92,11 +93,13 @@ class CloudInvestigation:
         self._temp_dir = tempfile.TemporaryDirectory(prefix="mergemind-cloud-")
         clone_dest = Path(self._temp_dir.name) / "repo"
         url = f"https://github.com/{self.repo_slug}.git"
+        environment = scrubbed_env(Path(self._temp_dir.name))
+        environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
         try:
             subprocess.run(
-                ["git", "clone", "--depth", "1", "--no-tags", url, str(clone_dest)],
-                capture_output=True, text=True, timeout=60,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                ["git", "-c", "http.followRedirects=false", "clone", "--depth", "1", "--no-tags",
+                 "--no-checkout", url, str(clone_dest)],
+                capture_output=True, text=True, timeout=60, env=environment,
             )
         except (subprocess.TimeoutExpired, OSError) as exc:
             raise CloudInvestigationError(f"could not clone repository: {exc}") from exc
@@ -176,6 +179,12 @@ def get(investigation_id: str) -> Optional[CloudInvestigation]:
         return _INVESTIGATIONS.get(investigation_id)
 
 
-def list_all() -> list[str]:
+def get_owned(investigation_id: str, session_id: str) -> Optional[CloudInvestigation]:
+    inv = get(investigation_id)
+    return inv if inv is not None and inv.owner_session == session_id else None
+
+
+def list_all(session_id: str | None = None) -> list[str]:
     with _INVESTIGATIONS_LOCK:
-        return sorted(_INVESTIGATIONS.keys())
+        return sorted(identifier for identifier, inv in _INVESTIGATIONS.items()
+                      if session_id is None or inv.owner_session == session_id)
