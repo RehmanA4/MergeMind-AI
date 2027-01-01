@@ -77,11 +77,6 @@ GitHub public repository reads are verified. Managed GitHub reads remain blocked
 
 The live dashboard is a single-operator loopback application. Its local browser token protects operator actions against cross-origin requests. Keep the operator service private and use the static projection for a public demo.
 
-## Attribution and original contributions
 
-MergeMind starts from the MIT-licensed [prOwl snapshot](https://github.com/TushxrTxndon/prOwl/tree/4e3c12aff25c8057449614628fdf5b12e9072f53).
-
-- **Inherited from prOwl** — watcher, agent, PR and CI workflows, issue triage, test isolation, security gates, signed traces, judge, and historical fixtures.
-- **Original MergeMind contributions** — redesigned workspaces, hosted Produck integration, dependency and import graphs, OSV advisory correlation, evidence-backed NIM review, and the controlled security demonstration.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Architecture notes](docs/ARCHITECTURE.md)
