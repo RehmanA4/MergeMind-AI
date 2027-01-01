@@ -11,3 +11,15 @@ MERGEMIND_REDIS_PREFIX = "mergemind:v1:"
 
 [assets]
 directory = "../mergemind/web/static"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[observability]
+enabled = true
+
+# Secrets are NOT configured in wrangler.toml. Set them via CLI:
+#   wrangler secret put MERGEMIND_RENDER_URL
+#   wrangler secret put MERGEMIND_CLOUD_API_KEY
+#   wrangler secret put MERGEMIND_UPSTASH_REST_URL
+#   wrangler secret put MERGEMIND_UPSTASH_REST_TOKEN
