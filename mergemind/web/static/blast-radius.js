@@ -1,4 +1,4 @@
-import { api, button, context, h, icon, selectedRepo } from "./shell.js";
+import { api, button, context, h, icon, link, recorded, selectedRepo } from "./shell.js";
 
 const $ = (id) => document.getElementById(id);
 const token = document.querySelector('meta[name="prowl-token"]').content;
@@ -267,7 +267,8 @@ function render() {
   $("risk-meter").dataset.level = risk.level;
   $("readiness-state").textContent = readiness.status.replaceAll("_", " ").replace(/^[a-z]/, (letter) => letter.toUpperCase());
   $("readiness").textContent = readiness.reason;
-  const badge = element("span", report.mode[0].toUpperCase() + report.mode.slice(1));
+  const badge = element("span", recorded && report.mode === "live" ? "Recorded live" :
+    report.mode[0].toUpperCase() + report.mode.slice(1));
   badge.className = "tag"; badge.dataset.tone = report.mode === "live" ? "ok" : "accent";
   const coverage = element("span", external.status === "partial" ? "Partial external evidence"
     : external.status === "verified" ? "Verified external evidence" : "Local evidence");
@@ -308,7 +309,7 @@ function render() {
 }
 
 async function start(data) {
-  if (active) return;
+  if (active || recorded) return;
   active = true;
   reportRequest++;
   $("status").textContent = "Investigating pinned snapshots…";
@@ -355,6 +356,12 @@ $("show-investigation").addEventListener("click", () => {
   $("setup").querySelector("summary").focus();
 });
 $("export").addEventListener("click", async () => {
+  if (recorded) {
+    const receipt = link("/evidence.json", "");
+    receipt.download = "evidence.json";
+    receipt.click();
+    return;
+  }
   try {
     const id = report.investigation_id;
     const response = await fetch(`/api/blast-radius/export?id=${encodeURIComponent(id)}`, {
@@ -372,7 +379,7 @@ $("export").addEventListener("click", async () => {
 async function openReport(id) {
   if (!id || active) return;
   const request = ++reportRequest;
-  $("status").textContent = "Verifying saved investigation…";
+  $("status").textContent = recorded ? "Loading recorded investigation…" : "Verifying saved investigation…";
   try {
     const loaded = await api(`/api/blast-radius/export?id=${encodeURIComponent(id)}`);
     if (request !== reportRequest) return;
@@ -382,7 +389,7 @@ async function openReport(id) {
     chosenPath = null;
     scale = 1;
     render();
-    $("status").textContent = "Opened a verified investigation report.";
+    $("status").textContent = recorded ? "Recorded assessment. No live execution." : "Opened a verified investigation report.";
   } catch (error) { if (request === reportRequest) $("status").textContent = error.message; }
 }
 $("recent").addEventListener("change", () => openReport($("recent").value));
@@ -396,7 +403,7 @@ function pickContext() {
   }
 }
 context.addEventListener("repository", pickContext);
-api("/api/blast-radius/options").then(({ repositories, recent }) => {
+api("/api/blast-radius/options").then(({ repositories, recent, comparison }) => {
   const initial = element("option", repositories.length ? "Select a repository" : "No watched repository");
   initial.value = "";
   $("repository").replaceChildren(initial);
@@ -407,11 +414,23 @@ api("/api/blast-radius/options").then(({ repositories, recent }) => {
     $("repository").append(option);
   });
   for (const item of recent || []) {
-    const option = element("option", `${new Date(item.updated * 1000).toLocaleString()} · ${item.id.slice(6, 14)}`);
+    const option = element("option", item.label || `${new Date(item.updated * 1000).toLocaleString()} · ${item.id.slice(6, 14)}`);
     option.value = item.id;
     $("recent").append(option);
   }
-  const linked = new URLSearchParams(location.search).get("id");
+  if (recorded) {
+    $("setup").hidden = true;
+    $("show-investigation").disabled = true;
+    $("show-investigation").title = "New investigations require the full local application.";
+    $("export").textContent = "Download signed evidence";
+    const downloads = [["/evidence.json.sig", "Detached signature"], ["/allowed-signers.txt", "Public verification key"]]
+      .map(([url, title]) => { const item = link(url, title, "download", "button button-subtle"); item.download = ""; return item; });
+    $("setup").after(h("section", "card pad stack", h("h2", "", "Recorded risk comparison"),
+      h("p", "", `${comparison.local}/100 local · ${comparison.live}/100 recorded with live evidence`),
+      h("p", "muted", "New investigations and provider calls are available in the full local application."),
+      h("div", "toolbar", downloads)));
+  }
+  const linked = new URLSearchParams(location.search).get("id") || (recorded ? recent[0]?.id : null);
   pickContext();
   if (linked) { $("recent").value = linked; openReport(linked); }
 }).catch((error) => { $("status").textContent = error.message; });

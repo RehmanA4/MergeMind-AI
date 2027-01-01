@@ -1,5 +1,5 @@
 import { api, button, context, h, icon, link, mountShell, pages, refresh, route, selectedRepo, setRepository,
-  state, titleFor } from "./shell.js";
+  state, titleFor, recorded } from "./shell.js";
 
 const $ = (id) => document.getElementById(id);
 const content = $("page-content");
@@ -149,7 +149,7 @@ function overview() {
   const repos = selectedRepo ? [selectedRepo] : state.allowed_repos;
   const health = rows([
     ["Repository watcher", tag(state.killed ? "Paused" : state.watcher.alive ? "Online" : "Offline", state.killed ? "warn" : state.watcher.alive ? "ok" : "error")],
-    ["Execution", tag(state.killed ? "Stopped" : "Enabled", state.killed ? "error" : "ok")],
+    ["Execution", recorded ? "Recorded only" : tag(state.killed ? "Stopped" : "Enabled", state.killed ? "error" : "ok")],
     ["GitHub publishing", tag(state.publishing ? state.approval_required ? "Approval required" : "Enabled" : "Dry run", state.publishing ? "warn" : "accent")],
     ["Queue", `${state.pending.length} pending or processing`],
   ], "health-rows");
@@ -158,12 +158,26 @@ function overview() {
       metric("Recorded runs", runs.length, `${running} currently running`, "activity"),
       metric("Pull request runs", reviews.length, `${recordedReviews} ${recordedReviews === 1 ? "review" : "reviews"} recorded`, "pull"),
       metric("Verified outcomes", verified, "Independent verification passed", "evidence"),
-      metric("Watched repositories", repos.length, selectedRepo ? "Current repository context" : "Configured in this workspace", "repo")),
+      metric(recorded ? "Recorded repositories" : "Watched repositories", repos.length, selectedRepo ? "Current repository context" : "Included in this workspace", "repo")),
     h("div", "overview-grid",
       h("section", "card", cardHead("Run activity", "Recorded starts from the last seven days", tag("7 days", "accent")), activityChart(runs)),
       h("section", "card", cardHead("Workspace health", selectedRepo ? titleFor(selectedRepo) : "Agent services and operator controls", link("/settings", "Controls", null, "text-link")), health)),
     h("section", "card", cardHead("Recent runs", "Latest repository activity collected by MergeMind", link("/activity", "View activity", "arrow", "text-link")),
-      table(runs.slice(0, 8))));
+      table(runs.slice(0, 8))), recorded ? architecture() : null);
+}
+
+function architecture() {
+  return panel("Platform architecture", "GitHub changes enter the private operator. The public workspaces show its recorded results.",
+    h("div", "recorded-architecture pad",
+      h("div", "arch-node", h("strong", "", "GitHub"), h("p", "", "Pull requests, commits and issues")),
+      h("div", "arch-node", h("strong", "", "MergeMind AI"), h("p", "", "Agent workflows and pinned Blast Radius analysis")),
+      h("div", "arch-branches",
+        h("div", "arch-node", h("strong", "", "Docker"), h("p", "", "Isolated test execution")),
+        h("div", "arch-node", h("strong", "", "Produck"), h("p", "", "Read-only GitHub and OSV evidence")),
+        h("div", "arch-node", h("strong", "", "NVIDIA Nemotron"), h("p", "", "Tool output cites verified evidence"))),
+      h("div", "arch-node", h("strong", "", "Signed evidence engine"), h("p", "", "Joins recorded checks, findings, and risk for the workspaces"))),
+    h("div", "pad stack", h("p", "muted", "The prOwl baseline supplies the watcher, agent workflows, sandbox and audit trail. MergeMind adds the premium workspaces, Produck lookup, import and package impact analysis, OSV correlation, and evidence-backed NVIDIA review."),
+      link("/notices.txt", "Upstream attribution and licenses", "file", "text-link")));
 }
 
 function repositories() {
@@ -191,6 +205,8 @@ function download(name, text, mime = "text/plain") {
 }
 
 function proof(detail) {
+  if (recorded) return h("div", "stack", h("p", "", "The source trace chain passed verification before the timeline was sanitized. The original trace and its private signing material are kept in the local application."),
+    h("div", "toolbar", evidenceDownloads()));
   const chain = detail.chain;
   if (!chain) return empty("Audit record unavailable", "No trace file is attached to this run.");
   const check = h("p", "inline-message");
@@ -223,6 +239,11 @@ function proof(detail) {
       ["HMAC signature", chain.signed ? "Verified by the signing installation" : "No verified signature"]]),
     chain.head ? h("code", "proof-hash", chain.head) : null,
     h("code", "proof-hash", `python -m mergemind audit --strict ${detail.summary.id}`), check);
+}
+
+function evidenceDownloads() {
+  return [["evidence.json", "Signed Blast Radius evidence"], ["evidence.json.sig", "Detached signature"], ["allowed-signers.txt", "Public verification key"]]
+    .map(([path, title]) => { const a = link("/" + path, title, "download", "button button-subtle"); a.download = path; return a; });
 }
 
 function proofTag(chain) {
@@ -450,6 +471,11 @@ function issueForm() {
   const body = h("textarea", ""); body.required = true; body.minLength = 10; body.maxLength = 20000;
   const submit = h("button", "button button-primary", icon("plus", 15), "Queue issue"); submit.type = "submit";
   const note = h("p", "inline-message"); note.setAttribute("role", "status");
+  if (recorded) {
+    [repo, title, body, submit].forEach(control => { control.disabled = true; });
+    note.textContent = "Issue submission is available in the full local application. Explore the recorded triage below.";
+    return panel("Hand over an issue", null, h("div", "pad stack", submit, note));
+  }
   let sending = false;
   const form = h("form", "form-grid pad", h("label", "", "Repository", repo), h("label", "", "Issue title", title),
     h("label", "", "Context and reproduction details", body), submit, note);
@@ -524,6 +550,7 @@ function integrations() {
       const result = await api("/api/produck/status");
       const notices = {
         replay: "Replay is active. This workspace does not check live provider connections.",
+        recorded: "Recorded execution results from signed investigations. This public workspace makes no provider calls.",
         not_configured: "A hosted Produck key has not been configured for this process.",
         paused: "Stop is active. Resume the workspace to check live connections.",
         checking: "A provider status check is already running. Refresh to see the result.",
@@ -536,7 +563,7 @@ function integrations() {
       const optional = [["Sentry", result.providers.sentry], ["Vercel", result.providers.vercel]];
       body.replaceChildren(h("section", "card", cardHead("Hosted Produck router", notices[result.router] || "Provider discovery is currently unavailable.", open),
         h("div", "health-rows", rows([["Router", tag(human(result.router), result.router === "ok" ? "ok" : "warn")],
-          ["Execution mode", tag(human(result.mode), "accent")], ["Hosted API key", result.configured ? "Configured" : "Not configured"]]))),
+          ["Execution mode", tag(human(result.mode), "accent")], ["Hosted API key", recorded ? "Private application only" : result.configured ? "Configured" : "Not configured"]]))),
         h("div", "provider-grid",
           execution("GitHub public access", executions.github_public, "Public repository metadata and pull request listing via Produck."),
           card("GitHub managed access", "Execution unverified", "warn",
@@ -563,7 +590,9 @@ function settings() {
   const execution = h("div", "pad stack", h("div", "toolbar", stop, resume), message);
   const runtime = h("div", "health-rows");
   const settingsContent = h("div", "overview-grid", panel("Execution controls",
-    "Stop cancels work in the current epoch. Resume allows new work.", execution), panel("Workspace configuration", "Current settings reported by the running process.", runtime));
+    recorded ? "Stop, Resume and GitHub publishing are available in the full local application." :
+      "Stop cancels work in the current epoch. Resume allows new work.", execution), panel("Workspace configuration",
+    recorded ? "Recorded demonstration · no public agent runtime." : "Current settings reported by the running process.", runtime));
   const credits = link("https://github.com/TushxrTxndon/prOwl", "Upstream prOwl repository", "arrow", "text-link");
   body.append(settingsContent, panel("About this workspace", "MergeMind AI incorporates prOwl under the MIT license. Agentware Trap Pack fixtures retain their CC BY 4.0 attribution.",
     h("div", "pad toolbar", credits, link("/Inter-OFL.txt", "Inter font license", "file", "text-link"))));
@@ -579,9 +608,9 @@ function settings() {
     finally { busy = false; update(); }
   }
   function update() {
-    stop.disabled = busy || state.killed; resume.disabled = busy || !state.killed;
-    runtime.replaceChildren(rows([["Execution", tag(state.killed ? "Stopped" : "Enabled", state.killed ? "error" : "ok")],
-      ["Current epoch", state.epoch], ["Watcher", state.watcher.alive ? "Online" : "Offline"],
+    stop.disabled = recorded || busy || state.killed; resume.disabled = recorded || busy || !state.killed;
+    runtime.replaceChildren(rows([["Execution", recorded ? "Recorded only" : tag(state.killed ? "Stopped" : "Enabled", state.killed ? "error" : "ok")],
+      ["Current epoch", recorded ? "Private application only" : state.epoch], ["Watcher", state.watcher.alive ? "Online" : "Offline"],
       ["Watched repositories", state.allowed_repos.length],
       ["GitHub publication", state.publishing ? state.approval_required ? "Requires approval" : "Enabled" : "Dry run"],
       ...(state.stop_reason ? [["Stop reason", state.stop_reason]] : [])]));

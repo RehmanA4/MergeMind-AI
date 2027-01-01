@@ -1,0 +1,8 @@
+.recorded-architecture { display: grid; gap: .85rem; text-align: center; }
+.arch-node { border: 1px solid #45456b; border-radius: .6rem; padding: .65rem; background: #202036; min-width: 0; }
+.arch-node p { margin: .2rem 0 0; color: #c3c3d2; }
+.arch-branches { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .65rem; }
+.recorded-architecture > :not(:first-child) { position: relative; }
+.recorded-architecture > :not(:first-child)::before { content: "↓"; color: #a5b4fc; position: absolute; left: 50%; top: -1.08rem; }
+.walkthrough .bar nav[hidden] { display: none; }
+@media (max-width: 550px) { .arch-branches { grid-template-columns: 1fr; } }

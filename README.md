@@ -63,7 +63,7 @@ Use a new output directory. The demo creates a disposable checkout and changes `
 
 The Phase 6 verified comparison was **24/100, security evidence required**, locally and **66/100, security review required**, after live OSV evidence. Static imports indicated potential impact to `shop/http_client.py` and suggested `tests/test_http_client.py`. Advisory matches establish the affected package version. Application exploitability requires separate evidence.
 
-The public demo presents the Phase 7 investigation pair with an interactive dependency path, risk comparison, vulnerability findings, and a separately signed evidence download. The live assessment was recorded during an authenticated run. Opening the public page does not execute agents or providers. See the [Windows deployment and verification guide](docs/DEPLOYMENT.md) and [submission checklist](docs/SUBMISSION.md).
+The public demo uses all eleven operator workspaces to present verified recorded workflows, including the Phase 7 risk comparison, interactive dependency graph, and separately signed evidence download. Opening the public page does not execute agents or providers. See the [Cloudflare Worker update guide](docs/PUBLIC_PLATFORM.md) and [submission checklist](docs/SUBMISSION.md).
 
 ## Tests and operational limits
 

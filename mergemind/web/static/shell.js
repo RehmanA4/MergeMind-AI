@@ -70,9 +70,28 @@ export function link(url, label, graphic, cls = "") {
   return node;
 }
 
-export const route = location.pathname === "/index.html" ? "/" : location.pathname;
+export const recorded = !!document.querySelector('meta[name="mergemind-recorded"]');
+const pathname = location.pathname.replace(/\/$/, "").replace(/\.html$/, "");
+export const route = pathname === "/index" || !pathname ? "/" : pathname;
 const token = document.querySelector('meta[name="prowl-token"]')?.content;
+function recordedPath(path) {
+  const url = new URL(path, location.origin);
+  const files = { "/api/state": "state", "/api/produck/status": "integrations", "/api/blast-radius/options": "investigations" };
+  if (Object.hasOwn(files, url.pathname)) return `/data/${files[url.pathname]}.json`;
+  const id = url.searchParams.get("id");
+  if (!id || !/^[\w-]{1,128}$/.test(id)) throw new Error("Recorded evidence is unavailable.");
+  if (url.pathname === "/api/run") return `/data/runs/${id}.json`;
+  if (url.pathname === "/api/blast-radius/export") return `/data/investigations/${id}.json`;
+  throw new Error("Available in the full local application.");
+}
+
 export async function api(path, { data, signal } = {}) {
+  if (recorded) {
+    if (data !== undefined) throw new Error("Available in the full local application.");
+    const response = await fetch(recordedPath(path), { signal });
+    if (!response.ok) throw new Error("Recorded evidence is unavailable.");
+    return response.json();
+  }
   const headers = { Accept: "application/json", "X-Prowl-Token": token || "" };
   if (data !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(path, { method: data !== undefined ? "POST" : "GET", headers,
@@ -120,7 +139,7 @@ export async function refresh() {
 
 let mounted = false;
 export function mountShell() {
-  if (mounted || document.querySelector('meta[name="prowl-static"]')) return;
+  if (mounted || (!recorded && document.querySelector('meta[name="prowl-static"]'))) return;
   mounted = true;
   document.body.classList.add("app-ui");
   const groups = [
@@ -146,7 +165,7 @@ export function mountShell() {
     nav.append(section);
   }
   const sidebar = h("aside", "app-sidebar", brand, nav, h("div", "sidebar-foot",
-    h("div", "workspace-avatar", "M"), h("div", "sidebar-label", h("strong", "", "Local workspace"), h("small", "", "MergeMind AI"))));
+    h("div", "workspace-avatar", "M"), h("div", "sidebar-label", h("strong", "", recorded ? "Recorded demo" : "Local workspace"), h("small", "", "MergeMind AI"))));
   sidebar.id = "main-navigation";
   const overlay = h("div", "nav-overlay");
   overlay.hidden = true;
@@ -222,13 +241,13 @@ export function mountShell() {
     }
     chooser.value = selectedRepo;
     status.dataset.status = state.killed ? "stop" : state.watcher?.alive ? "ok" : "offline";
-    status.lastElementChild.textContent = state.killed ? "Paused" : state.watcher?.alive ? "Watcher online" : "Watcher offline";
+    status.lastElementChild.textContent = recorded ? "Recorded demo" : state.killed ? "Paused" : state.watcher?.alive ? "Watcher online" : "Watcher offline";
     const action = state.killed ? "Resume agent" : "Stop agent";
-    stopToggle.title = action;
+    stopToggle.title = recorded ? "Stop and Resume are available in the full local application." : action;
     stopToggle.setAttribute("aria-label", action);
     stopToggle.replaceChildren(icon(state.killed ? "check" : "stop", 16));
     stopToggle.dataset.action = state.killed ? "resume" : "stop";
-    stopToggle.disabled = controlPending || !online;
+    stopToggle.disabled = recorded || controlPending || !online;
   }
   chooser.append(new Option("All repositories", ""));
   chooser.addEventListener("change", () => setRepository(chooser.value));
@@ -245,8 +264,10 @@ export function mountShell() {
   applySidebar();
   showShell();
   refresh().catch(() => {});
-  setInterval(() => { if (!document.hidden) refresh().catch(() => {}); }, 5500);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh().catch(() => {}); });
+  if (!recorded) {
+    setInterval(() => { if (!document.hidden) refresh().catch(() => {}); }, 5500);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh().catch(() => {}); });
+  }
 }
 
 if (document.querySelector("[data-shared-shell]")) mountShell();

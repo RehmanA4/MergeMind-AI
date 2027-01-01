@@ -385,7 +385,8 @@ function safetyHtml(b, recs) {
     tile(s.sandbox === "host" ? "warn" : "ok", "Sandbox", b.ev.github
       ? "GitHub test execution requires Docker with no network."
       : `Configured test runner: ${esc(SANDBOX[s.sandbox] || s.sandbox || "unknown")}`),
-    tile(!c ? "" : c.status === "intact" ? "ok" : c.status === "broken" ? "stop" : "warn", "Audit trail", STATIC
+    tile(!c ? "" : c.status === "intact" ? "ok" : c.status === "broken" ? "stop" : "warn", "Audit trail", PORTFOLIO
+      ? "Source chain verified before sanitization. <a href=\"/evidence\">Open the Evidence Explorer</a>" : STATIC
       ? `${esc(chain)} when published. <a href="#trace-proof" data-trace-jump>Verify the run receipt</a>`
       : `${esc(chain)}. Check it with <code>python -m mergemind audit ${esc(selected)}</code>`),
     tile(killedRec || S.killed ? "stop" : "ok", "Kill switch", killBody),
@@ -515,10 +516,14 @@ function renderCase() {
 /* ---------- data ---------- */
 // the published copy (python -m mergemind site): recorded runs read from data/, no live controls
 const STATIC = !!document.querySelector('meta[name="prowl-static"]');
+const PORTFOLIO = !!document.querySelector('meta[name="mergemind-recorded"]');
 const CSRF = document.querySelector('meta[name="prowl-token"]')?.content || "";
 async function getJSON(url, opts = {}) {
-  if (STATIC) url = url === "/api/state" ? "data/state.json" :
-    `data/runs/${encodeURIComponent(new URLSearchParams(url.split("?")[1]).get("id"))}.json`;
+  if (STATIC) {
+    const prefix = PORTFOLIO ? "/data/" : "data/";
+    url = url === "/api/state" ? prefix + "state.json" :
+      `${prefix}runs/${encodeURIComponent(new URLSearchParams(url.split("?")[1]).get("id"))}.json`;
+  }
   const headers = { ...(opts.headers || {}) };
   if ((opts.method || "GET").toUpperCase() === "POST" && CSRF) headers["X-Prowl-Token"] = CSRF;
   const r = await fetch(url, { ...opts, headers });
@@ -647,7 +652,7 @@ function proofStatus(text, state = "") {
 
 function renderTraceProof() {
   const panel = $("trace-proof");
-  panel.hidden = !STATIC || !detail?.chain || !!replay;
+  panel.hidden = PORTFOLIO || !STATIC || !detail?.chain || !!replay;
   if (panel.hidden && (!detail || !STATIC)) {
     proofScope?.request?.abort();
     proofScope = null;
@@ -734,6 +739,8 @@ if (hash.get("run")) { selected = hash.get("run"); pinned = true; }
 if (STATIC) {
   if ($("stop")) document.querySelector(".bar nav").hidden = true;
   document.querySelector(".watch").hidden = true;
-  $("intro").innerHTML = 'Explore a recorded run, inspect the evidence, or replay each decision. <a href="https://github.com/TushxrTxndon/prOwl">View source ↗</a> <a id="stop-evidence" href="../kill-receipt.json">Stop receipt ↗</a>';
+  $("intro").innerHTML = PORTFOLIO
+    ? 'Step through the verified PR review, CI repair, and issue triage recordings. Replay advances the recorded timeline without executing the agent. <a href="/evidence">Evidence Explorer ↗</a>'
+    : 'Explore a recorded run, inspect the evidence, or replay each decision. <a href="https://github.com/TushxrTxndon/prOwl">View source ↗</a> <a id="stop-evidence" href="../kill-receipt.json">Stop receipt ↗</a>';
 }
 tick().then(() => { if (hash.get("replay") === "1" && detail && detail.summary.state !== "running") $("replay").click(); });
