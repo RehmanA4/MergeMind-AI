@@ -75,7 +75,6 @@ export const recorded = !!document.querySelector('meta[name="mergemind-recorded"
 const pathname = location.pathname.replace(/\/$/, "").replace(/\.html$/, "");
 export const route = pathname === "/index" || !pathname ? "/" : pathname;
 const token = document.querySelector('meta[name="prowl-token"]')?.content;
-const cloudApiKey = document.querySelector('meta[name="mergemind-api-key"]')?.content || localStorage.getItem("mm-api-key") || "";
 function recordedPath(path) {
   const url = new URL(path, location.origin);
   const files = { "/api/state": "state", "/api/produck/status": "integrations", "/api/blast-radius/options": "investigations" };
@@ -95,13 +94,7 @@ export async function api(path, { data, signal } = {}) {
     return response.json();
   }
   const headers = { Accept: "application/json" };
-  // Use X-API-Key for cloud API authentication when a key is configured;
-  // otherwise fall back to X-Prowl-Token for local operator dashboard.
-  if (cloudApiKey) {
-    headers["X-API-Key"] = cloudApiKey;
-  } else if (token) {
-    headers["X-Prowl-Token"] = token;
-  }
+  if (token) headers["X-Prowl-Token"] = token;
   if (data !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(path, { method: data !== undefined ? "POST" : "GET", headers,
     body: data !== undefined ? JSON.stringify(data) : undefined, signal, cache: "no-store" });

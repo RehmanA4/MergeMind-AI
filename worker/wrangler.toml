@@ -1,4 +1,4 @@
-name = "mergemind-cloud-gateway"
+name = "calm-mode-99b7"
 main = "src/index.js"
 compatibility_date = "2026-12-31"
 
@@ -7,6 +7,10 @@ MERGEMIND_ALLOWED_ORIGIN = "https://calm-mode-99b7.mohammadabdulrehman717.worker
 MERGEMIND_RATE_LIMIT_RPS = "2.0"
 MERGEMIND_RATE_LIMIT_BURST = "5"
 MERGEMIND_MAX_REQUEST_BYTES = "65536"
+MERGEMIND_REDIS_PREFIX = "mergemind:v1:"
 
 [secrets]
 MERGEMIND_RENDER_URL = ""
+MERGEMIND_CLOUD_API_KEY = ""
+MERGEMIND_UPSTASH_REST_URL = ""
+MERGEMIND_UPSTASH_REST_TOKEN = ""

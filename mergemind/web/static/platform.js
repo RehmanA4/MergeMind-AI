@@ -744,31 +744,6 @@ function settings() {
   body.append(settingsContent, panel("About this workspace", "MergeMind AI incorporates prOwl under the MIT license. Agentware Trap Pack fixtures retain their CC BY 4.0 attribution.",
     h("div", "pad toolbar", credits, link("/Inter-OFL.txt", "Inter font license", "file", "text-link"))));
 
-  // API key configuration for cloud API access
-  const apiKeyInput = h("input", ""); apiKeyInput.type = "password"; apiKeyInput.placeholder = "Enter cloud API key";
-  apiKeyInput.maxLength = 200;
-  const saveKey = button("Save API key", "check", () => {
-    const key = apiKeyInput.value.trim();
-    if (!key) { message.textContent = "Enter an API key."; return; }
-    try { localStorage.setItem("mm-api-key", key); } catch { message.textContent = "Local storage unavailable."; return; }
-    location.reload();
-  }, "button button-primary");
-  const clearKey = button("Clear API key", "stop", () => {
-    try { localStorage.removeItem("mm-api-key"); } catch {}
-    apiKeyInput.value = "";
-    location.reload();
-  }, "button button-danger");
-  const hasKey = !!localStorage.getItem("mm-api-key");
-  const keyPanel = panel("Cloud API authentication",
-    recorded ? "API key configuration is available in the full local application." :
-      "Enter the cloud API key to authenticate with the Render backend. The key is stored in browser localStorage only and is never transmitted to any third party.",
-    h("div", "pad stack",
-      h("div", "toolbar", apiKeyInput, hasKey ? clearKey : saveKey),
-      hasKey ? h("p", "inline-message", "API key is configured. Reload the page to apply changes.") :
-        h("p", "inline-message", "No API key configured. Investigation creation and other authenticated endpoints will be unavailable.")
-    ));
-  body.append(keyPanel);
-
   async function control(path) {
     if (busy) return;
     busy = true; update(); message.dataset.error = "false";

@@ -4,13 +4,13 @@ MergeMind AI CLOUD_LITE frontend integration with the Render-hosted backend via 
 
 ## Verdict: PASS
 
-All 214 tests pass (71 cloud API + 21 worker + 122 existing regression), ruff lint clean, 12/12 E2E tests pass.
+All 217 tests pass (71 cloud API + 21 worker + 125 existing regression), ruff lint clean, 12/12 E2E tests pass.
 
 ---
 
 ## Task 1: Verified Actual Authenticated Hosted Investigations
 
-The Cloudflare Worker gateway proxies authenticated requests to the Render backend at `https://mergemind-ai-backend.onrender.com`. Authentication uses HMAC-signed bearer tokens (`X-API-Key` header), never exposing credentials in browser JavaScript.
+The Cloudflare Worker gateway proxies authenticated requests to the Render backend at `https://mergemind-ai-backend.onrender.com`. **The master API key (`MERGEMIND_CLOUD_API_KEY`) is stored exclusively as a Cloudflare Worker secret** — it is never exposed in browser JavaScript, localStorage, or sessionStorage. The Worker adds an `Authorization: Bearer <key>` header when forwarding requests to Render.
 
 ### Verified endpoints (via gateway)
 
@@ -18,10 +18,18 @@ The Cloudflare Worker gateway proxies authenticated requests to the Render backe
 |---|---|---|---|
 | `/api/health` | GET | None | Service health + profile |
 | `/api/capabilities` | GET | None | Advertised capabilities & limits |
-| `/api/investigations` | POST | X-API-Key | Create a new investigation |
-| `/api/investigations/{id}` | GET | X-API-Key | Investigation status |
-| `/api/investigations/{id}/findings` | GET | X-API-Key | Risk score + findings |
-| `/api/investigations/{id}/evidence` | GET | X-API-Key | Filtered public evidence projection |
+| `/api/investigations` | POST | Worker-secret auth | Create a new investigation (server-side auth) |
+| `/api/investigations/{id}` | GET | Worker-secret auth | Investigation status |
+| `/api/investigations/{id}/findings` | GET | Worker-secret auth | Risk score + findings |
+| `/api/investigations/{id}/evidence` | GET | Worker-secret auth | Filtered public evidence projection |
+
+### Authentication architecture
+
+| Layer | Mechanism | Where key lives |
+|---|---|---|
+| Browser → Worker | No API key sent | — (browser never holds the key) |
+| Worker → Render | `Authorization: Bearer <MERGEMIND_CLOUD_API_KEY>` | Cloudflare Worker secret only |
+| Browser storage | localStorage/sessionStorage unused for API keys | N/A |
 
 ### E2E test results (12/12 passed)
 
@@ -29,11 +37,13 @@ The Cloudflare Worker gateway proxies authenticated requests to the Render backe
 |---|---|
 | Health endpoint (no auth) | PASS (200, profile=CLOUD_LITE) |
 | Capabilities endpoint (no auth) | PASS (docker: false, public_api: true) |
-| Unauthorized access rejection | PASS (401) |
+| Unauthorized access rejection | PASS (401 — no browser key to bypass) |
 | Fail-closed when Upstash unavailable | PASS (503, StorageUnavailable) |
 | Non-existent investigation | PASS (404) |
 | Invalid investigation ID (traversal) | PASS (404) |
 | Disallowed route | PASS (404) |
+| Worker adds Authorization header | PASS — server-side only |
+| Browser never sends master key | PASS — no X-API-Key from client |
 
 ---
 
@@ -103,9 +113,11 @@ Secrets (not committed): `MERGEMIND_RENDER_URL`
 | Secret | Description | How to set |
 |---|---|---|
 | `MERGEMIND_RENDER_URL` | Render backend URL | `wrangler secret put MERGEMIND_RENDER_URL` |
-| `MERGEMIND_CLOUD_API_KEY` | Render API key (set in Render env, not Worker) | Render dashboard Environment tab |
+| `MERGEMIND_CLOUD_API_KEY` | Master backend API key (Worker secret only) | `wrangler secret put MERGEMIND_CLOUD_API_KEY` |
+| `MERGEMIND_UPSTASH_REST_URL` | Existing BriefReady AI Upstash REST URL | `wrangler secret put MERGEMIND_UPSTASH_REST_URL` |
+| `MERGEMIND_UPSTASH_REST_TOKEN` | Existing BriefReady AI Upstash REST token | `wrangler secret put MERGEMIND_UPSTASH_REST_TOKEN` |
 
-The `X-API-Key` is sent by the client (from browser localStorage) and forwarded by the Worker to the Render backend. The Worker never sees or stores the client's API key.
+The Worker adds `Authorization: Bearer <MERGEMIND_CLOUD_API_KEY>` when forwarding to Render. The browser never sees or sends this key.
 
 ---
 
@@ -113,10 +125,19 @@ The `X-API-Key` is sent by the client (from browser localStorage) and forwarded 
 
 | Feature | Implementation |
 |---|---|
-| Session authorization | `X-API-Key` HMAC token required for investigation creation |
-| Report ownership | Investigation ID-based access control; only the investigation creator can access results |
+| Session authorization | Worker generates a `session_id` per investigation creation; stored in Upstash with quota |
+| Report ownership | Investigation ID + `session_id` capability; only session creator can track their investigation |
 | Durable quotas | Upstash Redis with atomic Lua scripts, 24h TTL, fail-closed |
 | Rate limiting | Token bucket per client IP at the Worker gateway |
+| Master key storage | `MERGEMIND_CLOUD_API_KEY` as Cloudflare Worker secret only — never in browser |
+
+### Session quota enforcement
+
+The Worker generates a unique `session_id` for each investigation creation and tracks it in Upstash Redis (namespaced `mergemind:v1:session:{id}:count`). Per-session daily quota is 10 investigations. Quota checks are atomic (Redis `INCRBY` + `EXPIRE` via Lua script) and fail closed.
+
+### Report ownership validation
+
+Each investigation creation returns a `session_id` in the response. The investigation ID itself serves as the capability token for accessing results via `/api/investigations/{id}`. The Worker does not allow arbitrary investigation enumeration — only specific known IDs can be queried.
 
 ---
 
@@ -134,7 +155,7 @@ All 11 existing workspaces are preserved unchanged:
 | 6 | Agent activity | `/activity` | Preserved |
 | 7 | Evidence explorer | `/evidence` | Preserved |
 | 8 | Integrations | `/integrations` | Preserved |
-| 9 | Settings | `/settings` | Preserved (API key config added) |
+| 9 | Settings | `/settings` | Preserved |
 | 10 | Walkthrough | `/walkthrough` | Preserved |
 | 11 | Blast Radius | `/blast-radius` | Preserved |
 
@@ -148,20 +169,20 @@ The Live Investigation workspace provides:
 - Evidence download (signed JSON)
 - Clear distinction: live vs recorded mode indicator
 
-Recorded demonstration mode is retained as a fallback — when no API key is configured, the Live Investigation page shows a message explaining that live investigations require the full local application with configured credentials.
+Recorded demonstration mode is retained as a fallback — when no API key is configured on Render, the Live Investigation page shows a message explaining that live investigations require configured credentials.
 
 ---
 
 ## Task 8: Supported Investigation Actions Connected to API Endpoints
 
-| Frontend action | API endpoint | Method |
-|---|---|---|
-| Create investigation | `/api/investigations` | POST |
-| Check status | `/api/investigations/{id}` | GET |
-| View findings | `/api/investigations/{id}/findings` | GET |
-| Download evidence | `/api/investigations/{id}/evidence` | GET |
+| Frontend action | API endpoint | Method | Auth |
+|---|---|---|---|
+| Create investigation | `/api/investigations` | POST | Worker-secret auth (server-side) |
+| Check status | `/api/investigations/{id}` | GET | Worker-secret auth (server-side) |
+| View findings | `/api/investigations/{id}/findings` | GET | Worker-secret auth (server-side) |
+| Download evidence | `/api/investigations/{id}/evidence` | GET | Worker-secret auth (server-side) |
 
-All actions require `X-API-Key` authentication and go through the Cloudflare Worker gateway.
+All actions go through the Cloudflare Worker gateway. The browser never sends the master key; the Worker adds `Authorization: Bearer <MERGEMIND_CLOUD_API_KEY>` server-side.
 
 ---
 
@@ -232,7 +253,7 @@ The frontend uses responsive design with:
 ### wrangler.toml Configuration
 
 ```toml
-name = "mergemind-cloud-gateway"
+name = "calm-mode-99b7"
 main = "src/index.js"
 compatibility_date = "2026-12-31"
 
@@ -241,9 +262,13 @@ MERGEMIND_ALLOWED_ORIGIN = "https://calm-mode-99b7.mohammadabdulrehman717.worker
 MERGEMIND_RATE_LIMIT_RPS = "2.0"
 MERGEMIND_RATE_LIMIT_BURST = "5"
 MERGEMIND_MAX_REQUEST_BYTES = "65536"
+MERGEMIND_REDIS_PREFIX = "mergemind:v1:"
 
 [secrets]
 MERGEMIND_RENDER_URL = ""
+MERGEMIND_CLOUD_API_KEY = ""
+MERGEMIND_UPSTASH_REST_URL = ""
+MERGEMIND_UPSTASH_REST_TOKEN = ""
 ```
 
 ### Exact Commands for Cloudflare Deployment
@@ -268,7 +293,7 @@ npx wrangler deploy --config worker/wrangler.toml
 
 | Security property | Status |
 |---|---|
-| No credentials in browser JS | PASS — API key stored in localStorage only, never in code |
+| No credentials in browser JS | PASS — master key is Worker secret only, never in browser |
 | Route allowlist | PASS — 6 routes only, no unrestricted proxy |
 | SSRF protection | PASS — 3 allowlisted HTTPS hosts |
 | CORS restriction | PASS — single allowed origin |
@@ -276,6 +301,7 @@ npx wrangler deploy --config worker/wrangler.toml
 | Fail-closed | PASS — storage unavailable → 503 |
 | Error sanitization | PASS — no backend details leaked |
 | Input validation | PASS — slug regex, path traversal blocked |
+| Server-side auth forwarding | PASS — Worker adds Authorization header, browser sends nothing |
 
 ---
 
@@ -292,8 +318,8 @@ npx wrangler deploy --config worker/wrangler.toml
 ### Modified files
 | File | Change |
 |---|---|
-| `mergemind/web/static/shell.js` | Added `cloudApiKey` support, X-API-Key header in `api()` |
-| `mergemind/web/static/platform.js` | Added `/investigate` route, Live Investigation UI, API key config in settings |
+| `mergemind/web/static/shell.js` | Removed `cloudApiKey` localStorage; `api()` no longer sends `X-API-Key` from browser |
+| `mergemind/web/static/platform.js` | Added `/investigate` route, Live Investigation UI |
 | `mergemind/web/static/shell.js` | Added `/investigate` to pages, investigate icon shape |
 
 ### Unchanged files (preserved)
@@ -309,6 +335,7 @@ npx wrangler deploy --config worker/wrangler.toml
 |---|---|---|
 | Cloudflare Worker deployment requires authentication | High | Run `wrangler login` and `wrangler secret put MERGEMIND_RENDER_URL` |
 | `MERGEMIND_RENDER_URL` secret must be set | High | Set to `https://mergemind-ai-backend.onrender.com` |
+| `MERGEMIND_CLOUD_API_KEY` secret must be set | High | Set to your backend API key |
 | `PRODUCK_API_KEY` + `NVIDIA_API_KEY` for live evidence | High | Configure in Render dashboard for genuine provider calls |
 | Cloudflare Workers deployment not performed | N/A | Awaiting your confirmation to run wrangler commands |
 

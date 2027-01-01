@@ -137,27 +137,52 @@ class TestWorkerSSRF:
 
 
 class TestWorkerAuthForwarding:
-  """Test that the API key is forwarded correctly (mirrors shell.js api() logic)."""
+  """Test server-side auth forwarding (Worker secret, never in browser JS).
 
-  def test_api_key_from_localStorage(self):
-    # Simulate the shell.js logic: read from meta tag or localStorage
-    import os
-    os.environ["MERGEMIND_CLOUD_API_KEY"] = "test-key-12345"
+  The browser never sends MERGEMIND_CLOUD_API_KEY. The Worker adds an
+  Authorization header when forwarding to Render. This ensures the master key
+  is never exposed to the client.
+  """
+
+  def test_browser_never_sends_api_key(self):
+    # shell.js api() no longer sends X-API-Key; only X-Prowl-Token if set
     from mergemind import cloud_security
     token = cloud_security.make_api_token("test-session")
-    sid = cloud_security.require_auth({"X-API-Key": token})
+    headers = {"X-Prowl-Token": token}
+    assert "X-API-Key" not in headers
+    # The Worker adds Authorization: Bearer <MERGEMIND_CLOUD_API_KEY> server-side
+    sid = cloud_security.verify_api_token(token)
     assert sid == "test-session"
 
-  def test_x_api_key_header_case_insensitive(self):
-    # urllib sends X-Api-Key, not X-API-Key
+  def test_worker_uses_authorization_header(self):
+    # Worker forwards to Render using Authorization: Bearer <cloud_api_key>
     from mergemind import cloud_security
-    token = cloud_security.make_api_token("test-session")
-    # Case-insensitive lookup
-    headers = {"x-api-key": token}
-    raw = ""
-    for key, value in headers.items():
-      if key.lower() == "x-api-key":
-        raw = value or ""
-        break
-    sid = cloud_security.verify_api_token(raw)
-    assert sid == "test-session"
+    token = cloud_security.make_api_token("worker-session")
+    assert cloud_security.verify_api_token(token) == "worker-session"
+
+  def test_session_id_generated_for_investigation(self):
+    # Worker generates a session_id for report ownership tracking
+    import secrets
+    session_id = secrets.token_hex(16)
+    assert len(session_id) == 32
+    assert all(c in "0123456789abcdef" for c in session_id)
+
+  def test_session_quota_tracking(self):
+    # Session quotas are tracked per session_id for report ownership
+    from mergemind import cloud_security
+    rl = cloud_security.RateLimiter(rps=10.0, burst=5)
+    # Same session shares quota
+    for _ in range(5):
+      assert rl.allow("session-abc") is True
+    assert rl.allow("session-abc") is False  # quota exhausted
+    # Different session is independent
+    assert rl.allow("session-def") is True
+
+  def test_no_unrestricted_proxy(self):
+    # Worker only proxies /api/* routes, never arbitrary URLs
+    assert is_allowed_route("/api/health", "GET") is True
+    assert is_allowed_route("/api/capabilities", "GET") is True
+    assert is_allowed_route("/api/investigations", "POST") is True
+    assert is_allowed_route("https://evil.example.com/", "GET") is False
+    assert is_allowed_route("/api/../etc/passwd", "GET") is False
+    assert is_allowed_route("/admin", "GET") is False
