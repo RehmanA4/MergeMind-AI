@@ -230,11 +230,25 @@ def main() -> None:
     t = sub.add_parser("trap", help="run the Agentware Trap Pack and write tests/trap-pack/RESULTS.md")
     t.add_argument("pack", help="path to the folder that contains traps/")
     t.add_argument("--only", help="comma-separated file number prefixes, e.g. 16,17,18")
+    from mergemind.produck import cli as produck_cli
+    produck_cli.add_parser(sub)
+    blast = sub.add_parser("blast-radius", help="analyze Python import impact between local Git commits")
+    blast.add_argument("--repo", type=Path, required=True)
+    blast.add_argument("--base", required=True)
+    blast.add_argument("--head", required=True)
+    blast.add_argument("--review-run", help="correlate a matching signed local PR review")
+    blast.add_argument("--public-github", help="explicitly request live public reads for OWNER/REPO")
+    blast.add_argument("--live", action="store_true", help="explicitly request live dependency evidence and model reasoning")
     a = p.parse_args()
     if getattr(a, "offline", False):
         os.environ["PROWL_BACKEND"] = "replay"
 
-    if a.cmd == "setup-demo":
+    if a.cmd == "produck":
+        raise SystemExit(produck_cli.run(a))
+    elif a.cmd == "blast-radius":
+        from mergemind.blast_radius import run_cli
+        raise SystemExit(run_cli(a))
+    elif a.cmd == "setup-demo":
         setup_demo()
     elif a.cmd == "demo":
         import threading

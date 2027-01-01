@@ -20,6 +20,11 @@ node_modules/
 
 # per-trace append locks (never evidence)
 trace.lock
+trace.key
+.trace.key
+*.key
+*.pem
+/docs/site/
 
 # Workspace-local runtime and tools
 /.local/

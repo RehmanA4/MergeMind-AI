@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="@@POLICY@@">
+  <title>MergeMind AI | Recorded investigation</title>
+  <link rel="icon" href="mergemind.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="demo.js"></script>
+</head>
+<body>
+  <header class="top"><a class="brand" href="#overview"><img src="mergemind.svg" alt="" width="29" height="29"> MergeMind AI</a><span class="badge">Recorded demonstration</span></header>
+  <div class="shell">
+    <nav aria-label="Investigation sections"><a href="#overview">Overview</a><a href="#dependency">Dependency graph</a><a href="#findings">Vulnerabilities</a><a href="#evidence">Evidence exports</a></nav>
+    <main>
+      <section id="overview">
+        <h1>Blast Radius Intelligence</h1>
+        <p class="intro">A controlled dependency downgrade from <code>requests==2.32.5</code> to <code>requests==2.19.1</code>. This page replays the results of a recorded investigation. It runs no agents or provider requests.</p>
+        <div id="risk" class="columns" aria-label="Risk comparison"></div>
+        <p id="load" role="status">Loading recorded evidence…</p>
+        <noscript><p>Enable JavaScript to explore the graph, or <a href="evidence.json" download>download the recorded evidence</a>.</p></noscript>
+      </section>
+      <section id="dependency" class="panel">
+        <div class="heading"><div><h2>Dependency graph</h2><p>Follow the affected import and the candidate regression test.</p></div>
+          <label>Assessment <select id="assessment" disabled><option value="live">Recorded live</option><option value="local">Local</option></select></label></div>
+        <div class="graph-workspace">
+          <div id="graph" class="graph" aria-label="Dependency path nodes"></div>
+          <div id="inspector" class="inspector" aria-live="polite">Select a node to inspect its evidence.</div>
+        </div>
+      </section>
+      <section id="findings" class="panel"><h2>Vulnerability findings</h2><p>Advisories confirm affected package versions. Static imports indicate potential application impact.</p><ul id="advisories" class="results"></ul></section>
+      <section id="evidence" class="panel">
+        <h2>Recorded evidence</h2><p>The source reports passed private signed-trace verification during export. The public files contain a filtered projection.</p>
+        <ul id="providers" class="results"></ul>
+        <div class="actions"><a class="button primary" href="evidence.json" download>Download evidence JSON</a><a id="signature" class="button" href="evidence.json.sig" download hidden>Download signature</a><a id="signers" class="button" href="allowed-signers.txt" download hidden>Download public verification key</a></div>
+        <details id="verify" hidden><summary>Verify the public evidence signature</summary><p>With OpenSSH, verify the bytes against the release public key you trust.</p><pre>cmd /c "ssh-keygen -Y verify -f allowed-signers.txt -I mergemind-demo -n mergemind-public-evidence -s evidence.json.sig &lt; evidence.json"</pre></details>
+      </section>
+      <footer><a href="notices.txt">Third-party notices</a><a href="license.txt">MIT license</a><a href="inter-license.txt">Inter font license</a></footer>
+    </main>
+  </div>
+</body>
+</html>

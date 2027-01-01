@@ -24,6 +24,22 @@ def test_this_code_is_contained():
 '''
 
 
+def test_image_lookup_retries_only_a_timeout(monkeypatch):
+    from mergemind import tools
+
+    calls = []
+
+    def lookup(command, *, timeout, **kwargs):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(command, timeout)
+        return subprocess.CompletedProcess(command, 0, stdout="sandbox-image-id\n")
+
+    monkeypatch.setattr(tools.subprocess, "run", lookup)
+    assert tools.image_present("fixture-tag")
+    assert calls == [12, 20]
+
+
 @pytest.fixture(autouse=True)
 def docker(monkeypatch):
     monkeypatch.setenv("PROWL_SANDBOX", "docker")

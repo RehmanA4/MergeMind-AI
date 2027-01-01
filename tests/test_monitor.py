@@ -67,6 +67,35 @@ def test_page_and_run_detail(base, tmp_path):
     status, d = call(base + "/api/run?id=" + res["run_id"])
     assert "escalation.md" in d["outbox"] and d["records"][0]["kind"] == "run_start"
     assert call(base + "/api/run?id=../../etc")[0] == 404
+    trace_url = base + "/api/run/trace?id=" + res["run_id"]
+    assert call(trace_url)[0] == 403
+    req = urllib.request.Request(trace_url, headers={"X-Prowl-Token": _csrf(base)})
+    with urllib.request.urlopen(req) as response:
+        assert response.headers["Content-Type"] == "application/x-ndjson"
+        assert response.read() == (trace.RUNS / res["run_id"] / "trace.jsonl").read_bytes()
+
+
+def test_readiness_and_browser_credential_boundary(base, monkeypatch):
+    from mergemind.web import dashboard
+
+    trace.clear_kill()
+    monkeypatch.setattr(dashboard, "_watcher", lambda: {"alive": False, "repos": [], "paused": False})
+    assert call(base + "/healthz") == (200, {"status": "ok"})
+    assert call(base + "/readyz") == (503, {"status": "not_ready"})
+    monkeypatch.setattr(dashboard, "_watcher", lambda: {"alive": True, "repos": [], "paused": False})
+    assert call(base + "/readyz") == (200, {"status": "ready"})
+    secret = "local-example-test-credential-83160"
+    monkeypatch.setenv("NVIDIA_API_KEY", secret)
+    monkeypatch.setattr(dashboard, "state", lambda: {"nested": [f"Bearer {secret}"]})
+    assert call(base + "/api/state") == (200, {"nested": ["Bearer [redacted]"]})
+    report = "blast-" + "1" * 32
+    monkeypatch.setattr(dashboard.investigator, "export", lambda run_id: json.dumps({"run": secret}))
+    req = urllib.request.Request(base + f"/api/blast-radius/export?id={report}",
+                                 headers={"X-Prowl-Token": _csrf(base)})
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        urllib.request.urlopen(req)
+    assert caught.value.code == 422
+    assert secret.encode() not in caught.value.read()
 
 
 def test_hand_over_issue_is_validated(base, tmp_path, monkeypatch):
@@ -198,9 +227,13 @@ def test_content_length_bounds_and_monitor_html_controls(base):
         assert "script-src 'self'" in response.headers["Content-Security-Policy"]
         assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
         assert response.headers["X-Content-Type-Options"] == "nosniff"
-    assert 'id="i-repo"' in html and 'src="monitor.js"' in html
-    _, script = call(base + "/monitor.js")
-    for needle in ('id="resume"', 'approve-publish', 'X-Prowl-Token', 'c.signed', 'base_untested'):
+    assert 'id="page-content"' in html and 'src="/platform.js"' in html
+    for route in ("/repositories", "/pull-requests", "/ci-repair", "/issue-triage", "/activity",
+                  "/evidence", "/integrations", "/settings", "/blast-radius", "/walkthrough"):
+        status, page = call(base + route)
+        assert status == 200 and tok in page
+    _, script = call(base + "/platform.js")
+    for needle in ("/api/resume", "/api/approve", "/api/run/trace", "detail.chain?.signed", "base_untested"):
         assert needle in script
     assert call(base + "/api/kill", {}, token="é")[0] == 403
 

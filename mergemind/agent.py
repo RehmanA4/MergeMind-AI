@@ -356,5 +356,22 @@ def run(event: dict, backend=None, *, run_epoch: int | None = None, allow_git_ho
     outcome = "killed" if stop == "killed" else ("backend_error" if retryable else ws.outcome)
     trace.log("run_end", outcome=outcome, steps=trace.step, total_cost_usd=round(trace.cost, 4), branch=ws.branch,
               outbox=str(ws.outbox.relative_to(HOME)) if ws.outbox.exists() else None)
+    if (os.getenv("MERGEMIND_BLAST_ON_REVIEW") == "1" and event["type"] == "pull_request"
+            and event.get("base") and event.get("ref") and outcome in {"report:review", "escalated"}
+            and is_live(run_epoch)):
+        from mergemind.blast_radius import AnalysisError
+        from mergemind.investigator import investigate
+        from mergemind.produck.client import execution_mode
+
+        try:
+            mode = execution_mode()
+            github_context = event.get("github")
+            slug = github_context.get("slug") if mode == "live" and isinstance(github_context, dict) else None
+            report = investigate(ws.repo, event["base"], event["ref"], review_run=run_id,
+                                 public_repo=slug, mode=mode, run_epoch=run_epoch)
+            trace.log("blast_investigation", investigation_id=report["investigation_id"],
+                      risk=report["risk"]["level"])
+        except (AnalysisError, Cancelled, TraceCancelled):
+            trace.log("blast_investigation_unavailable")
     return {"run_id": run_id, "outcome": outcome, "cost_usd": round(trace.cost, 4), "steps": trace.step, "branch": ws.branch,
             "run_epoch": run_epoch, "retryable": retryable, "fatal_backend": fatal_backend, "error": error}

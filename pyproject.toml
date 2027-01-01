@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "MergeMind AI, an engineering agent for CI failures, pull requests and issue triage."
 requires-python = ">=3.12"
 license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 dependencies = ["anthropic==2.14.0", "pytest==9.2.0"]
 
 [project.scripts]
@@ -18,7 +19,7 @@ include = ["mergemind", "mergemind.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-"mergemind.web" = ["static/*.html", "static/*.css", "static/*.js"]
+"mergemind.web" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/*.woff2", "static/*.txt"]
 
 [dependency-groups]
 ci = ["graphifyy", "ruff==0.14.0"]

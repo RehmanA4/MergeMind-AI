@@ -528,7 +528,12 @@ _DOCKER: dict = {}
 def image_present(tag: str) -> bool:
     # `docker image ls -q`, not `docker image inspect`: on Docker Desktop 29 inspect intermittently says "No such
     # image" for a tagged image that `ls` lists and `run` starts, which silently dropped prOwl to the host sandbox
-    r = subprocess.run(["docker", "image", "ls", "-q", tag], capture_output=True, text=True, timeout=20)
+    command = ["docker", "image", "ls", "-q", tag]
+    try:
+        r = subprocess.run(command, capture_output=True, text=True, timeout=12)
+    except subprocess.TimeoutExpired:
+        # Retry one transient daemon stall, without interpreting it as an absent image.
+        r = subprocess.run(command, capture_output=True, text=True, timeout=20)
     return r.returncode == 0 and bool(r.stdout.strip())
 
 

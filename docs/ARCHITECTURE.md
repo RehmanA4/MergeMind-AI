@@ -2,6 +2,12 @@
 
 MergeMind AI uses the prOwl agent architecture under the `mergemind` package. The core loop enforces tool policy in code. The web package serves the operator UI and evidence, and the verification package owns replay scenarios and drills. [Upstream attribution](../THIRD_PARTY_NOTICES.md)
 
+## Integration status and public evidence
+
+The loopback Integrations page distinguishes current managed route metadata from recorded execution. Public GitHub, OSV, and NVIDIA status come from the newest applicable strictly verified live investigation in the local runtime. The status projection omits repository identity, request IDs, provider payloads, and credentials. Sentry and Vercel remain optional.
+
+The public demo serves a separate static projection of two verified pinned reports. Its client renders the recorded risk comparison, advisory list and dependency path. Export can attach a detached Ed25519 OpenSSH release signature to the public JSON. The original investigation signatures use the private audit key and remain in the operator runtime. The public site provides no agent API.
+
 ## The path of one event
 
 ```mermaid

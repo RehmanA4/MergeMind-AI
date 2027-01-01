@@ -89,7 +89,7 @@ def _abort_conn(conn_box: dict) -> None:
 
 
 def _post_with_retry(transport, url: str, headers: dict, body: bytes, retryable: set[int],
-                     backoff: tuple[float, ...], run_epoch: int | None, label: str):
+                     backoff: tuple[float, ...], run_epoch: int | None, label: str, *, timeout: float = 150):
     """Send an HTTP POST with 10ms kill-epoch polling, TCP socket close on kill, and retryable-status backoff."""
     err = None
     for attempt in range(len(backoff)):
@@ -101,9 +101,9 @@ def _post_with_retry(transport, url: str, headers: dict, body: bytes, retryable:
         def work():
             try:
                 if transport is http_post:
-                    box["r"] = http_post(url, headers, body, 150, conn_box=conn_box)
+                    box["r"] = http_post(url, headers, body, timeout, conn_box=conn_box)
                 else:
-                    box["r"] = transport(url, headers, body, 150)
+                    box["r"] = transport(url, headers, body, timeout)
             except Exception as e:  # network errors and timeouts: retry
                 box["e"] = e
 
@@ -402,16 +402,29 @@ class OpenAIBackend:
         self.messages = [{"role": "system", "content": sys_text},
                          {"role": "user", "content": f"{event_view}\n\n{task}"}]
 
-    def _send(self, payload: dict):
+    def _send(self, payload: dict, *, structured: bool = False):
         url = f"{self.base_url}/chat/completions"
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         body = json.dumps(payload).encode("utf-8")
         return _post_with_retry(
-            self.transport, url, headers, body, self.RETRYABLE, self.backoff,
-            getattr(self, "run_epoch", None), "openai",
+            self.transport, url, headers, body, set() if structured else self.RETRYABLE,
+            (0,) if structured else self.backoff, getattr(self, "run_epoch", None), "openai",
+            timeout=40 if structured else 150,
         )
+
+    def submit_tool(self, tool: dict, evidence: str, run_epoch: int):
+        """One native tool result for an evidence report, with no text fallback."""
+        self.run_epoch = run_epoch
+        name = tool["name"]
+        payload = {
+            "model": self.model, "temperature": 0.1, "max_tokens": 1200,
+            "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": evidence}],
+            "tools": [{"type": "function", "function": tool}],
+            "tool_choice": {"type": "function", "function": {"name": name}},
+        }
+        return self._send(payload, structured=True)
 
     def next(self) -> Reply | None:
         payload = {"model": self.model, "messages": self.messages, "temperature": 0.2}
@@ -654,12 +667,22 @@ def replay_for(event: dict | None) -> "ScriptedBackend":
     raise NoRecording(f"No recording matches this {event.get('type')} event ({event.get('title', '')[:80]!r}).")
 
 
+def nvidia_backend(system: str, tools: list):
+    key = os.getenv("NVIDIA_API_KEY", "").strip()
+    if not key:
+        raise BackendError("NVIDIA_API_KEY is required for NVIDIA NIM.", fatal=True)
+    model = os.getenv("PROWL_NVIDIA_MODEL", "").strip() or "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    backend = OpenAIBackend(key, model, system, tools, base_url="https://integrate.api.nvidia.com/v1")
+    backend.name = "nvidia"
+    return backend
+
+
 def make_backend(system_full: str, system_compact: str, tools: list, event: dict | None = None):
-    """PROWL_BACKEND = auto | openai | anthropic | treg | claude-code | replay.
+    """PROWL_BACKEND = auto | openai | nvidia | anthropic | treg | claude-code | replay.
     auto: Anthropic key, Treg token, OpenAI/Gemini/localhost Ollama, then a logged-in Claude Code.
     replay: no model at all; recorded decisions for the demo scenarios (examples/replays/), see replay_for()."""
     choice = os.getenv("PROWL_BACKEND", "auto").strip().lower()
-    valid = ("auto", "anthropic", "treg", "openai", "claude-code", "replay", "none")
+    valid = ("auto", "anthropic", "treg", "openai", "claude-code", "nvidia", "replay", "none")
     if choice not in valid:
         raise BackendError(f"PROWL_BACKEND={choice!r} is not a backend; use one of {', '.join(valid[:6])}. "
                            "(Model names go in PROWL_CLAUDE_MODEL / PROWL_MODEL / PROWL_TREG_MODEL / PROWL_OPENAI_MODEL.)", fatal=True)
@@ -677,6 +700,8 @@ def make_backend(system_full: str, system_compact: str, tools: list, event: dict
     oa_key = os.getenv("OPENAI_API_KEY", "").strip()
     gem_key = os.getenv("GEMINI_API_KEY", "").strip()
     or_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if choice == "nvidia" or (choice == "auto" and os.getenv("NVIDIA_API_KEY", "").strip()):
+        return nvidia_backend(system_full, tools)
     if choice == "openai" or (choice == "auto" and (oa_key or gem_key or or_key or (oa_base and _is_localhost_url(oa_base)))):
         if gem_key and not oa_key and not oa_base:
             base_url = "https://generativelanguage.googleapis.com/v1beta/openai"

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="prowl-token" content="">
+  <title>Blast Radius Intelligence · MergeMind AI</title>
+  <link rel="icon" href="/mergemind.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/platform.css">
+  <link rel="stylesheet" href="/blast-radius.css">
+  <script type="module" src="/blast-radius.js"></script>
+</head>
+<body data-platform data-shared-shell>
+<main class="page-wrap blast-page" id="main">
+  <div class="page-heading">
+    <div><p class="eyebrow">Intelligence</p><h1>Blast Radius Intelligence</h1><p>Trace the impact of a change across pinned snapshots and inspect its evidence.</p></div>
+    <button class="button button-primary" type="button" id="show-investigation" aria-controls="setup">New investigation</button>
+  </div>
+  <div class="blast-layout">
+    <div class="blast-selector toolbar">
+      <label for="recent">Investigation</label>
+      <select class="input" id="recent"><option value="">Select a saved report</option></select>
+      <span id="status" class="inline-message" role="status" aria-live="polite">Select an investigation or run a controlled demonstration.</span>
+      <button class="button button-subtle" id="export" type="button" hidden>Export signed report</button>
+    </div>
+    <details id="setup" class="card setup" open>
+      <summary>Investigation setup</summary>
+      <form id="request" class="setup-form">
+        <label>Watched repository<select class="input" id="repository" required></select></label>
+        <label>Base SHA<input class="input" id="base" pattern="[A-Fa-f0-9]{7,64}" required></label>
+        <label>Head SHA<input class="input" id="head" pattern="[A-Fa-f0-9]{7,64}" required></label>
+        <label>Signed review ID <small>optional</small><input class="input" id="review" maxlength="160"></label>
+        <label>Public GitHub repo <small>optional</small><input class="input" id="github" placeholder="owner/repository" maxlength="201"></label>
+        <button class="button button-primary" id="investigate" type="submit">Investigate</button>
+        <label class="setup-check"><input type="checkbox" id="live-security"> Request live advisory evidence and AI review</label>
+      </form>
+      <div class="demos toolbar" aria-label="Controlled demonstrations">
+        <span>Controlled demonstrations</span>
+        <button class="button button-subtle" type="button" data-scenario="docs">Documentation</button>
+        <button class="button button-subtle" type="button" data-scenario="logic">Application logic</button>
+        <button class="button button-subtle" type="button" data-scenario="auth">Shared authentication</button>
+        <button class="button button-subtle" type="button" data-scenario="security">Dependency security</button>
+      </div>
+    </details>
+    <section id="blast-empty" class="card blast-empty">
+      <div class="empty-symbol" id="empty-icon" aria-hidden="true"></div>
+      <h2>No investigation selected</h2>
+      <p>Run a demonstration or choose local commits to map direct and transitive impact.</p>
+    </section>
+    <section id="results" hidden>
+      <div class="blast-overview">
+        <article class="card pad blast-summary"><small>Impact score</small><h2 id="risk"></h2><meter id="risk-meter" min="0" max="100" aria-label="Impact score"></meter></article>
+        <article class="card pad blast-summary"><small>Merge readiness</small><strong id="readiness-state"></strong><p id="readiness"></p></article>
+        <article class="card pad blast-summary"><small>Evidence mode</small><div class="toolbar" id="modes"></div><p id="mode"></p></article>
+      </div>
+      <div class="blast-workspace">
+        <section class="card graph-panel" aria-labelledby="graph-title">
+          <div class="graph-header">
+            <div><h2 id="graph-title">Dependency graph</h2><p id="coverage" class="muted"></p></div>
+            <label class="toolbar">Snapshot<select class="input" id="snapshot"><option value="head">Head</option><option value="base">Base</option></select></label>
+          </div>
+          <div class="graph-toolbar toolbar">
+            <label>Impact <select class="input" id="impact-filter"><option value="">All nodes</option><option value="changed">Changed</option><option value="direct">Direct</option><option value="transitive">Transitive</option></select></label>
+            <input type="search" class="input" id="node-filter" aria-label="Filter graph by file path" placeholder="Filter file path">
+            <div id="zoom-controls" class="toolbar" role="group" aria-label="Graph zoom controls"></div>
+          </div>
+          <div class="graph-legend" aria-label="Impact legend"><span data-tone="changed">Changed</span><span data-tone="direct">Direct</span><span data-tone="transitive">Transitive</span></div>
+          <div id="graph-scroll" tabindex="0" aria-label="Scrollable dependency graph. Use arrow keys to pan. Shift plus mouse wheel zooms.">
+            <div id="graph-canvas"><div id="graph"></div></div>
+          </div>
+        </section>
+        <aside class="card pad blast-inspector" id="node" aria-live="polite"><h2>Evidence inspector</h2><p>Select a node to inspect it.</p></aside>
+      </div>
+      <section class="card pad security-panel" aria-labelledby="security-title">
+        <div class="toolbar"><h2 id="security-title">Dependency security</h2><span id="security-status" class="tag"></span></div>
+        <div id="security-content" class="stack"></div>
+      </section>
+      <div class="blast-facts">
+        <section class="card pad"><h2>Risk factors</h2><ul id="factors"></ul></section>
+        <section class="card pad"><h2>Targeted verification</h2><ul id="tests"></ul></section>
+        <section class="card pad"><h2>Changed files</h2><ul id="files"></ul></section>
+        <section class="card pad"><h2>Snapshot comparison</h2><ul id="comparison"></ul></section>
+        <section class="card pad blast-evidence"><h2>Investigation evidence</h2><ul id="evidence"></ul></section>
+        <section class="card pad blast-evidence"><h2>Provider execution timeline</h2><div id="provider-timeline" class="stack"></div></section>
+        <section class="card pad blast-evidence"><h2>AI evidence review</h2><div id="model-reasoning" class="stack"></div></section>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

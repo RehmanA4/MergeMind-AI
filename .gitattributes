@@ -11,3 +11,6 @@ docs/COMPETITIVE_ANALYSIS.md -text
 docs/IMPLEMENTATION_ROADMAP.md -text
 docs/PRODUCK_API_VALIDATION.md -text
 docs/REPOSITORY_AUDIT.md -text
+
+# Preserve the upstream font license text verbatim.
+mergemind/web/static/Inter-OFL.txt whitespace=-blank-at-eol

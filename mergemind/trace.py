@@ -166,6 +166,15 @@ def assert_live(run_epoch: int | None = None, action: str = "operation") -> None
             raise Cancelled(f"kill epoch changed ({run_epoch} -> {actual}); {action} blocked", code="STALE_EPOCH")
 
 
+@contextlib.contextmanager
+def live_commit(run_epoch: int, action: str):
+    """Serialize a short local result commit with Stop and Resume."""
+    _, _, lock_path = _kill_paths()
+    with _file_lock(lock_path):
+        assert_live(run_epoch, action)
+        yield
+
+
 def kill(reason: str = "manual") -> int:
     stop_path, state_path, lock_path = _kill_paths()
     with _file_lock(lock_path):

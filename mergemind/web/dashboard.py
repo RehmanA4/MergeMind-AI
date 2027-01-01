@@ -10,18 +10,29 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from urllib.parse import quote, quote_plus
 
-from mergemind import github, guard
+from mergemind import blast_demo, github, guard, investigator
+from mergemind.blast_radius import AnalysisError
+from mergemind.produck.client import Client as ProduckClient
+from mergemind.produck.status import ProviderStatus
 from mergemind.web.presentation import review_overview
 from mergemind.tools import OUTBOX
 from mergemind.trace import ROOT, RUNS, Cancelled, clear_kill, epoch, is_live, kill, killed, stop_reason, verify_chain, verify_trace  # noqa: F401 (ROOT is patched in tests)
 
 PAGE = Path(__file__).parent / "static" / "monitor.html"
-PAGES = {"/": PAGE, "/index.html": PAGE, "/walkthrough": PAGE.with_name("walkthrough.html")}
-WEB_ASSETS = {"workspace.css": "text/css", **{name: "text/javascript" for name in (
-    "refresh.js", "review-overview.js", "monitor.js", "walkthrough.js",
+PAGES = {route: PAGE.with_name("platform.html") for route in (
+    "/", "/index.html", "/repositories", "/pull-requests", "/ci-repair", "/issue-triage",
+    "/activity", "/evidence", "/integrations", "/settings",
+)}
+PAGES.update({"/walkthrough": PAGE.with_name("walkthrough.html"), "/blast-radius": PAGE.with_name("blast-radius.html")})
+WEB_ASSETS = {**{name: "text/css" for name in (
+    "workspace.css", "blast-radius.css", "platform.css", "walkthrough-theme.css",
+)}, "inter-latin.woff2": "font/woff2", "Inter-OFL.txt": "text/plain", "mergemind.svg": "image/svg+xml",
+              **{name: "text/javascript" for name in (
+    "refresh.js", "review-overview.js", "monitor.js", "walkthrough.js", "blast-radius.js", "shell.js", "platform.js",
 )}}
-WEB_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+WEB_POLICY = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; "
               "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'")
 HEARTBEAT = RUNS / "watcher.json"
 RUN_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}$")
@@ -122,6 +133,8 @@ def delivery_state(actions: list[dict]) -> str | None:
 def _runs() -> list[dict]:
     runs = []
     for path in sorted((p for p in RUNS.glob("*/trace.jsonl") if not p.parent.name.startswith("_")), reverse=True):
+        if investigator.is_investigation(path.parent.name):
+            continue
         try:
             revision = _revision(path)
             summary = _summary(path, revision)
@@ -147,6 +160,35 @@ def _watcher() -> dict:
 
 def _allowed_repos() -> list[str]:
     return list(_watcher().get("repos") or [])
+
+
+def _blast_request(data: dict) -> dict:
+    client = ProduckClient.from_environment()
+    public = data.get("public_github", "")
+    if not isinstance(public, str) or len(public) > 201 or type(data.get("live_security", False)) is not bool:
+        raise AnalysisError("Invalid investigation arguments.")
+    request_live = data.get("live_security", False)
+    if request_live and client.mode == "replay":
+        raise AnalysisError("Live security evidence requires a live watcher. This workspace is in replay mode.")
+    if "scenario" in data:
+        scenario = data["scenario"]
+        if not isinstance(scenario, str):
+            raise AnalysisError("Choose a demonstration scenario.")
+        if scenario == "security" and request_live:
+            return blast_demo.run_demo(scenario, mode=client.mode, public_repo=public or None)
+        return blast_demo.run_demo(scenario, mode="local" if scenario == "security" else "replay")
+    repositories = _allowed_repos()
+    index = data.get("repository")
+    if type(index) is not int or not 0 <= index < len(repositories):
+        raise AnalysisError("Select a repository watched by MergeMind.")
+    base, head, review_run, public = (data.get(key, "") for key in ("base", "head", "review_run", "public_github"))
+    if not all(isinstance(value, str) and len(value) <= 201 for value in (base, head, review_run, public)):
+        raise AnalysisError("Invalid investigation arguments.")
+    mode = "local"
+    if public or request_live:
+        mode = client.mode
+    return investigator.investigate((ROOT / repositories[index]).resolve(), base, head, review_run=review_run or None,
+                                    public_repo=public or None, mode=mode, client=client)
 
 
 def _pending() -> list[dict]:
@@ -283,7 +325,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, body, ctype="application/json", code=200):
-        data = body.encode() if isinstance(body, str) else json.dumps(body, default=str).encode()
+        data = body if isinstance(body, bytes) else (body.encode() if isinstance(body, str) else json.dumps(body, default=str).encode())
+        if ctype in {"application/json", "application/x-ndjson"}:
+            # Do not rewrite signed receipts. Refuse any byte-exact export containing a configured secret.
+            hits = _configured_secret_hits(data)
+            if hits and isinstance(body, (str, bytes)):
+                data, ctype, code = b'{"error":"Export withheld by credential policy."}', "application/json", 422
+            elif hits:
+                for secret in hits:
+                    data = data.replace(secret, b"[redacted]")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -327,19 +377,56 @@ class Handler(BaseHTTPRequestHandler):
         route = parsed.path
         asset = route[1:]
         if asset in WEB_ASSETS:
-            return self._send(PAGE.with_name(asset).read_text(encoding="utf-8"), WEB_ASSETS[asset] + "; charset=utf-8")
+            return self._send(PAGE.with_name(asset).read_bytes(), WEB_ASSETS[asset])
         if route in PAGES:
             tok = getattr(self.server, "csrf_token", _FALLBACK_TOKEN)
             html = PAGES[route].read_text(encoding="utf-8").replace(
                 '<meta name="prowl-token" content="">', f'<meta name="prowl-token" content="{tok}">', 1
             )
             return self._send(html, "text/html; charset=utf-8")
+        if route == "/healthz":
+            return self._send({"status": "ok"})
+        if route == "/readyz":
+            try:
+                status = "ready" if _watcher()["alive"] and is_live(epoch()) else "not_ready"
+            except Cancelled:
+                status = "not_ready"
+            return self._send({"status": status}, code=200 if status == "ready" else 503)
         if route == "/api/state":
             return self._send(state())
+        if route == "/api/produck/status":
+            if not self._same_origin() or not self._valid_token():
+                return self._send({"error": "cross-origin or missing token refused"}, code=403)
+            return self._send({**self.server.produck_status.get(), "executions": investigator.integration_evidence()})
+        if route in {"/api/blast-radius/options", "/api/blast-radius/export"}:
+            if not self._same_origin() or not self._valid_token():
+                return self._send({"error": "cross-origin or missing token refused"}, code=403)
+            if route.endswith("/options"):
+                return self._send({"repositories": [Path(repo).name for repo in _allowed_repos()],
+                                   "recent": investigator.recent()})
+            try:
+                return self._send(investigator.export((parse_qs(parsed.query).get("id") or [""])[0]))
+            except AnalysisError as exc:
+                return self._send({"error": str(exc)}, code=404)
         if route == "/api/run":
             run_id = (parse_qs(parsed.query).get("id") or [""])[0]
             if _safe_run_dir(run_id):
                 return self._send(run_detail(run_id))
+        if route == "/api/run/trace":
+            if not self._same_origin() or not self._valid_token():
+                return self._send({"error": "cross-origin or missing token refused"}, code=403)
+            run_id = (parse_qs(parsed.query).get("id") or [""])[0]
+            directory = _safe_run_dir(run_id)
+            if directory:
+                try:
+                    with (directory / "trace.jsonl").open("rb") as stream:
+                        limit = 12 * 1024 * 1024
+                        data = stream.read(limit + 1)
+                except OSError:
+                    return self._send({"error": "Trace unavailable"}, code=404)
+                if len(data) > limit:
+                    return self._send({"error": "Trace exceeds the browser download limit. Use the local audit CLI."}, code=413)
+                return self._send(data, "application/x-ndjson")
         self._send({"error": "not found"}, code=404)
 
     def do_POST(self):
@@ -350,6 +437,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"killed": True, "epoch": epoch()})
         if self.path == "/api/resume":
             return self._send({"killed": False, "epoch": clear_kill()})
+        if self.path == "/api/blast-radius":
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._send({"error": "send JSON"}, code=415)
+            if not self.server.blast_lock.acquire(blocking=False):
+                return self._send({"error": "An investigation is already running."}, code=409)
+            try:
+                body = self._read_json()
+                if not isinstance(body, dict):
+                    raise AnalysisError("Send a JSON object.")
+                return self._send(_blast_request(body))
+            except Cancelled:
+                return self._send({"error": "Investigation stopped. Resume and rerun to investigate again."}, code=409)
+            except AnalysisError as exc:
+                return self._send({"error": str(exc)}, code=400)
+            except (ValueError, RecursionError):
+                return self._send({"error": "Invalid investigation request."}, code=400)
+            except OverflowError:
+                return self._send({"error": "Request too large."}, code=413)
+            finally:
+                self.server.blast_lock.release()
         if self.path in ("/api/issue", "/api/approve"):
             if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
                 return self._send({"error": "send JSON"}, code=415)
@@ -369,10 +476,21 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "not found"}, code=404)
 
 
+def _configured_secret_hits(data: bytes) -> list[bytes]:
+    variants = set()
+    for value in guard._env_secrets():
+        for item in (value, quote(value, safe=""), quote_plus(value), *guard._encoded_variants(value)):
+            variants.add(item.encode("utf-8"))
+            variants.add(json.dumps(item)[1:-1].encode("ascii"))
+    return sorted((item for item in variants if item in data), key=len, reverse=True)
+
+
 def serve(port: int = 8765, background: bool = True):
     RUNS.mkdir(exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.csrf_token = secrets.token_urlsafe(24)
+    server.produck_status = ProviderStatus(ProduckClient.from_environment())
+    server.blast_lock = threading.Lock()
     print(f"monitor: http://127.0.0.1:{server.server_address[1]}", flush=True)
     print(f"walkthrough (start here): http://127.0.0.1:{server.server_address[1]}/walkthrough", flush=True)
     if background:

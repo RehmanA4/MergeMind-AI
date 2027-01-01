@@ -964,9 +964,15 @@ def test_heartbeat_write_failure_never_stops_the_watcher(tmp_path, monkeypatch):
         trace.clear_kill()
         resumed.set()
 
-    threading.Thread(target=pause_then_resume, daemon=True).start()
-    daemon.watch(["r"], port=8765, poll_s=0.05)
-    assert resumed.is_set()
+    worker = threading.Thread(target=pause_then_resume, daemon=True)
+    worker.start()
+    try:
+        daemon.watch(["r"], port=8765, poll_s=0.05)
+        assert resumed.is_set()
+        assert trace.killed()  # watch's simulated Ctrl+C also engages Stop
+    finally:
+        worker.join(timeout=2)
+        trace.clear_kill()
 
 
 def test_watch_nonfatal_pause_and_resume(tmp_path, monkeypatch):
