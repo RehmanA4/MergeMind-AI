@@ -2,7 +2,8 @@
 /**
  * MergeMind Cloudflare Worker API Gateway
  *
- * Sits in front of the Render-hosted CLOUD_LITE backend. Enforces:
+ * Sits in front of the Render-hosted CLOUD_LITE backend and serves the static
+ * frontend. Enforces:
  *   - CORS restricted to the allowed frontend origin
  *   - Route and method allowlists (no unrestricted proxying)
  *   - Request size limits
@@ -12,6 +13,7 @@
  *   - Report ownership validation (investigation ID capability)
  *   - Simple rate limiting per client IP
  *   - Sanitized error responses (no credential leakage)
+ *   - Static asset serving for the frontend SPA
  *
  * Configured via wrangler.toml secrets:
  *   MERGEMIND_RENDER_URL   - Render backend URL
@@ -41,8 +43,7 @@ const UPSTASH_REST_TOKEN = __MERGEMIND_UPSTASH_REST_TOKEN__ || "";
 const REDIS_PREFIX = __MERGEMIND_REDIS_PREFIX__ || "mergemind:v1:";
 
 // Route allowlist: path -> allowed HTTP methods
-// Only these routes are proxied to Render. Everything else returns 404.
-// All paths are under /api/ to avoid conflicting with static asset routes.
+// Only these routes are proxied to Render. Everything else serves static assets.
 const ROUTE_ALLOWLIST = {
   "/api/health": ["GET", "OPTIONS"],
   "/api/capabilities": ["GET", "OPTIONS"],
@@ -186,7 +187,12 @@ export default {
       if (isAllowedRoute(pathname, method)) {
         return new Response(null, { status: 204, headers: corsHeaders(origin) });
       }
-      return sanitizedError("route not allowed", 404, origin);
+      // Non-API OPTIONS: serve assets or return 204
+      try {
+        return await env.ASSETS.fetch(request);
+      } catch (err) {
+        return new Response(null, { status: 204, headers: corsHeaders(origin) });
+      }
     }
 
     // CORS origin check
@@ -194,91 +200,103 @@ export default {
       return sanitizedError("origin not allowed", 403, origin);
     }
 
-    // Route allowlist - only /api/* routes are proxied
-    if (!isAllowedRoute(pathname, method)) {
-      return sanitizedError("route not allowed", 404, origin);
-    }
-
-    // Rate limit per client IP
-    const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
-    if (!rateLimit(clientIp)) {
-      return sanitizedError("rate limit exceeded", 429, origin);
-    }
-
-    // Request size limit (only for POST)
-    if (method === "POST") {
-      const contentLength = request.headers.get("Content-Length");
-      if (contentLength && parseInt(contentLength, 10) > MAX_REQUEST_BYTES) {
-        return sanitizedError("request body too large", 413, origin);
+    // Route allowlist - only /api/* routes are proxied to Render
+    if (isAllowedRoute(pathname, method)) {
+      // Rate limit per client IP
+      const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+      if (!rateLimit(clientIp)) {
+        return sanitizedError("rate limit exceeded", 429, origin);
       }
-    }
 
-    // Session-based quota for investigation creation (durable via Upstash)
-    if (method === "POST" && pathname === "/api/investigations") {
-      const sessionId = makeSessionId();
-      const quota = await checkSessionQuota(sessionId);
-      if (!quota.allowed) {
-        return sanitizedError("session investigation quota exceeded", 429, origin);
+      // Request size limit (only for POST)
+      if (method === "POST") {
+        const contentLength = request.headers.get("Content-Length");
+        if (contentLength && parseInt(contentLength, 10) > MAX_REQUEST_BYTES) {
+          return sanitizedError("request body too large", 413, origin);
+        }
       }
-      // Inject session ID into the request body for report ownership tracking
-      let body = null;
-      try { body = await request.clone().json(); } catch { body = {}; }
-      if (typeof body === "object" && body !== null) {
-        body.session_id = sessionId;
+
+      // Session-based quota for investigation creation (durable via Upstash)
+      if (method === "POST" && pathname === "/api/investigations") {
+        const sessionId = makeSessionId();
+        const quota = await checkSessionQuota(sessionId);
+        if (!quota.allowed) {
+          return sanitizedError("session investigation quota exceeded", 429, origin);
+        }
+        // Inject session ID into the request body for report ownership tracking
+        let body = null;
+        try { body = await request.clone().json(); } catch { body = {}; }
+        if (typeof body === "object" && body !== null) {
+          body.session_id = sessionId;
+        }
+        const forwardHeaders = {
+          "Authorization": `Bearer ${cloudApiKey}`,
+          "Content-Type": "application/json",
+        };
+        try {
+          const targetUrl = renderUrl + pathname + url.search;
+          const response = await fetch(targetUrl, {
+            method, headers: forwardHeaders, body: JSON.stringify(body),
+          });
+          const responseBody = await response.text();
+          let parsed;
+          try { parsed = JSON.parse(responseBody); } catch { parsed = { raw: responseBody }; }
+          if (parsed && typeof parsed === "object") {
+            delete parsed._internal; delete parsed._debug;
+            parsed.session_id = sessionId; // return session ID for report ownership
+          }
+          return new Response(JSON.stringify(parsed), {
+            status: response.status,
+            headers: { ...corsHeaders(origin), "Content-Type": "application/json" },
+          });
+        } catch (err) {
+          return sanitizedError("backend unavailable", 502, origin);
+        }
       }
-      const forwardHeaders = {
-        "Authorization": `Bearer ${cloudApiKey}`,
-        "Content-Type": "application/json",
-      };
+
+      // Forward to Render backend (strip /api/ prefix) with server-side auth
       try {
-        const targetUrl = renderUrl + pathname + url.search;
+        const targetPath = pathname.replace(/^\/api/, "");
+        const targetUrl = renderUrl + targetPath + url.search;
+        const forwardHeaders = {
+          "Authorization": `Bearer ${cloudApiKey}`,
+        };
+        if (method === "POST") forwardHeaders["Content-Type"] = "application/json";
+
         const response = await fetch(targetUrl, {
-          method, headers: forwardHeaders, body: JSON.stringify(body),
+          method, headers: forwardHeaders,
+          body: method === "POST" ? await request.arrayBuffer() : undefined,
         });
+
         const responseBody = await response.text();
         let parsed;
         try { parsed = JSON.parse(responseBody); } catch { parsed = { raw: responseBody }; }
         if (parsed && typeof parsed === "object") {
           delete parsed._internal; delete parsed._debug;
-          parsed.session_id = sessionId; // return session ID for report ownership
         }
+
         return new Response(JSON.stringify(parsed), {
           status: response.status,
           headers: { ...corsHeaders(origin), "Content-Type": "application/json" },
         });
       } catch (err) {
+        // Fail closed: return generic error, never leak backend details
         return sanitizedError("backend unavailable", 502, origin);
       }
     }
 
-    // Forward to Render backend (strip /api/ prefix) with server-side auth
+    // Non-API routes: serve static assets (SPA fallback for frontend routes)
     try {
-      const targetPath = pathname.replace(/^\/api/, "");
-      const targetUrl = renderUrl + targetPath + url.search;
-      const forwardHeaders = {
-        "Authorization": `Bearer ${cloudApiKey}`,
-      };
-      if (method === "POST") forwardHeaders["Content-Type"] = "application/json";
-
-      const response = await fetch(targetUrl, {
-        method, headers: forwardHeaders,
-        body: method === "POST" ? await request.arrayBuffer() : undefined,
-      });
-
-      const responseBody = await response.text();
-      let parsed;
-      try { parsed = JSON.parse(responseBody); } catch { parsed = { raw: responseBody }; }
-      if (parsed && typeof parsed === "object") {
-        delete parsed._internal; delete parsed._debug;
-      }
-
-      return new Response(JSON.stringify(parsed), {
-        status: response.status,
-        headers: { ...corsHeaders(origin), "Content-Type": "application/json" },
-      });
+      return await env.ASSETS.fetch(request);
     } catch (err) {
-      // Fail closed: return generic error, never leak backend details
-      return sanitizedError("backend unavailable", 502, origin);
+      // Asset not found: fall back to index.html for SPA routing
+      try {
+        const indexUrl = new URL(request.url);
+        indexUrl.pathname = "/index.html";
+        return await env.ASSETS.fetch(indexUrl);
+      } catch (err2) {
+        return sanitizedError("not found", 404, origin);
+      }
     }
   },
 };
