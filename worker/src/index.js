@@ -196,7 +196,7 @@ export function createGateway(fetchUpstream = (url, options) => fetch(url, optio
         }
         if (!ready) return fail("unavailable");
         const key = await keyFor(secret);
-        const browser = await session(request, key, path === LIST && !create);
+        const browser = await session(request, key, create);
         if (browser.error) return fail(browser.error, browser.headers);
         const stamp = browser.id + ":" + browser.now;
         const headers = {Accept:"application/json", Authorization:"Bearer " + stamp + ":" + await sign(key, stamp)};
